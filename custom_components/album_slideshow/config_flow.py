@@ -19,6 +19,9 @@ _ALL_ALBUMS = "__all_albums__"
 
 from .google_albums import album_url_data, album_urls_from_data, parse_album_urls
 from .const import (
+    CONF_GOOGLE_TEXT_CARDS,
+    DEFAULT_GOOGLE_TEXT_CARDS,
+    TEXT_CARDS_OPTIONS,
     DOMAIN,
     CONF_PROVIDER,
     CONF_ALBUM_NAME,
@@ -1668,21 +1671,34 @@ class GoogleOptionsFlow(config_entries.OptionsFlow):
             CONF_HIDE_HOME_COUNTRY: DEFAULT_HIDE_HOME_COUNTRY,
         }
         if user_input is not None:
+            text_cards = user_input.get(
+                CONF_GOOGLE_TEXT_CARDS,
+                self.config_entry.options.get(CONF_GOOGLE_TEXT_CARDS, DEFAULT_GOOGLE_TEXT_CARDS),
+            )
             options = {
                 **self.config_entry.options,
                 **{
                     field: bool(user_input.get(field, self.config_entry.options.get(field, default)))
                     for field, default in defaults.items()
                 },
+                CONF_GOOGLE_TEXT_CARDS: text_cards if text_cards in TEXT_CARDS_OPTIONS else DEFAULT_GOOGLE_TEXT_CARDS,
             }
             return self.async_create_entry(title="", data=options)
-        return self.async_show_form(
-            step_id="google_metadata",
-            data_schema=vol.Schema({
-                vol.Required(field, default=bool(self.config_entry.options.get(field, default))): bool
-                for field, default in defaults.items()
-            }),
+        schema: dict[Any, Any] = {
+            vol.Required(field, default=bool(self.config_entry.options.get(field, default))): bool
+            for field, default in defaults.items()
+        }
+        schema[vol.Required(
+            CONF_GOOGLE_TEXT_CARDS,
+            default=self.config_entry.options.get(CONF_GOOGLE_TEXT_CARDS, DEFAULT_GOOGLE_TEXT_CARDS),
+        )] = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=list(TEXT_CARDS_OPTIONS),
+                translation_key="google_text_cards",
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
         )
+        return self.async_show_form(step_id="google_metadata", data_schema=vol.Schema(schema))
 
 
 class LocalFolderOptionsFlow(config_entries.OptionsFlow):

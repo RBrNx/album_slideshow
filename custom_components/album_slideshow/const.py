@@ -20,6 +20,14 @@ DEFAULT_GOOGLE_METADATA = True
 CONF_GOOGLE_LOCATION = "google_location"
 DEFAULT_GOOGLE_LOCATION = False
 DEFAULT_GOOGLE_REVERSE_GEOCODE = False
+# Google Photos "Add text" blocks: shown as the caption of the photos after
+# the block (a heading), the photos before it (a note), or not at all.
+CONF_GOOGLE_TEXT_CARDS = "google_text_cards"
+TEXT_CARDS_BEFORE = "before"
+TEXT_CARDS_AFTER = "after"
+TEXT_CARDS_OFF = "off"
+TEXT_CARDS_OPTIONS = (TEXT_CARDS_BEFORE, TEXT_CARDS_AFTER, TEXT_CARDS_OFF)
+DEFAULT_GOOGLE_TEXT_CARDS = TEXT_CARDS_BEFORE
 CAMERA_METADATA_FIELDS = (
     "camera_make", "camera_model", "focal_length_mm", "aperture_f_number",
     "iso", "exposure_time_seconds",

@@ -37,6 +37,10 @@ from .const import (
     CONF_RECURSIVE,
     CONF_REVERSE_GEOCODE,
     CONF_HIDE_HOME_COUNTRY,
+    CONF_GOOGLE_TEXT_CARDS,
+    DEFAULT_GOOGLE_TEXT_CARDS,
+    TEXT_CARDS_AFTER,
+    TEXT_CARDS_BEFORE,
     DEFAULT_HIDE_HOME_COUNTRY,
     CONF_OSM_PLACE_NAMES,
     DEFAULT_OSM_PLACE_NAMES,
@@ -194,6 +198,12 @@ class MediaItem:
     # Google Photos only: that album's title, so a slide can say which of an
     # entry's albums a photo came from.
     source_album_title: str | None = None
+    # Google Photos only: the photo's sort key within its album (runtime-only),
+    # and the text of the album's "Add text" blocks just before and just after
+    # it. Which of the two a slide shows is the google_text_cards option.
+    album_position: str | None = None
+    text_card_before: str | None = None
+    text_card_after: str | None = None
     # Runtime-only description of the stream a video is served as (see
     # ``async_video_info``); not persisted.
     video_info: dict[str, Any] | None = None
@@ -311,6 +321,19 @@ def _photo_base_key(url: str | None) -> str | None:
     base = url.split("?", 1)[0]
     base = _PHOTO_SIZE_SUFFIX_RE.sub("", base)
     return base or None
+
+
+def item_text_card(coordinator: Any, item: MediaItem | None) -> str | None:
+    """The album text block that captions this photo, per the entry's option."""
+    if item is None or getattr(coordinator, "provider", None) != PROVIDER_GOOGLE_SHARED:
+        return None
+    options = getattr(getattr(coordinator, "entry", None), "options", None) or {}
+    placement = options.get(CONF_GOOGLE_TEXT_CARDS, DEFAULT_GOOGLE_TEXT_CARDS)
+    if placement == TEXT_CARDS_BEFORE:
+        return getattr(item, "text_card_before", None)
+    if placement == TEXT_CARDS_AFTER:
+        return getattr(item, "text_card_after", None)
+    return None
 
 
 def _tag_album(items: list[MediaItem], album_url: str, album_title: str | None = None) -> None:
@@ -1508,6 +1531,10 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     if isinstance(raw.get("source_album_url"), str) else None,
                     source_album_title=raw.get("source_album_title")
                     if isinstance(raw.get("source_album_title"), str) else None,
+                    text_card_before=raw.get("text_card_before")
+                    if isinstance(raw.get("text_card_before"), str) else None,
+                    text_card_after=raw.get("text_card_after")
+                    if isinstance(raw.get("text_card_after"), str) else None,
                 ))
             except Exception:
                 continue
@@ -1558,6 +1585,8 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     "live_photo": it.live_photo,
                     "source_album_url": it.source_album_url,
                     "source_album_title": it.source_album_title,
+                    "text_card_before": it.text_card_before,
+                    "text_card_after": it.text_card_after,
                 }
                 for it in items
             ],

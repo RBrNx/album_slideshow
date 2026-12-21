@@ -555,3 +555,23 @@ def test_untagged_photos_are_not_attributed_to_other_albums():
     data = asyncio.run(coord._update_google_shared())
 
     assert [p.source_id for p in data["items"]] == ["new-a"]
+
+
+@pytest.mark.parametrize(("placement", "expected"), [
+    ("before", "Busted @ The Hydro 2023"), ("after", "Next gig"), ("off", None), (None, "Busted @ The Hydro 2023"),
+])
+def test_slide_captions_use_the_chosen_album_text_block(placement, expected):
+    photo = _photo("one", A)
+    photo.text_card_before = "Busted @ The Hydro 2023"
+    photo.text_card_after = "Next gig"
+    options = {} if placement is None else {"google_text_cards": placement}
+    coord = SimpleNamespace(provider="google_shared", entry=SimpleNamespace(options=options))
+    assert coordinator_module.item_text_card(coord, photo) == expected
+    assert camera._caption_frame(photo, expected)["text_card"] == expected
+
+
+def test_only_google_albums_have_text_blocks():
+    photo = _photo("one", A)
+    photo.text_card_before = "Heading"
+    coord = SimpleNamespace(provider="immich", entry=SimpleNamespace(options={}))
+    assert coordinator_module.item_text_card(coord, photo) is None

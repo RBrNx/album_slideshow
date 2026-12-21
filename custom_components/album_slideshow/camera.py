@@ -43,7 +43,7 @@ from .const import (
 from . import image_processing as ip
 from . import playlist
 from . import video
-from .coordinator import AlbumCoordinator, MediaItem
+from .coordinator import AlbumCoordinator, MediaItem, item_text_card
 from .google_scraper import sized_photo_url
 from .store import SlideshowStore
 from .viewers import async_get_tracker
@@ -220,7 +220,7 @@ def _camera_metadata_attributes(item: MediaItem | None) -> dict[str, Any]:
     }
 
 
-def _caption_frame(item: MediaItem | None) -> dict[str, Any]:
+def _caption_frame(item: MediaItem | None, text_card: str | None = None) -> dict[str, Any]:
     """Caption metadata for one photo of a slide."""
     return {
         "captured_at": _ts_to_iso(getattr(item, "captured_at", None)),
@@ -229,6 +229,7 @@ def _caption_frame(item: MediaItem | None) -> dict[str, Any]:
         "longitude": getattr(item, "longitude", None),
         "description": getattr(item, "description", None),
         "source_album_title": getattr(item, "source_album_title", None),
+        "text_card": text_card,
         **_camera_metadata_attributes(item),
         **_file_attributes(item),
     }
@@ -682,7 +683,7 @@ class AlbumSlideshowCamera(Camera):
         the slide was rendered still shows.
         """
         if not self._last_pair_frames:
-            return [{**_caption_frame(cur), **self._video_info_attributes()}]
+            return [{**_caption_frame(cur, item_text_card(self.coordinator, cur)), **self._video_info_attributes()}]
         photo_ids = self._current_frame.meta.get("photo_ids", []) if self._current_frame else []
         if len(photo_ids) != len(self._last_pair_frames):
             return self._last_pair_frames
@@ -691,7 +692,7 @@ class AlbumSlideshowCamera(Camera):
             if item.photo_id and item.photo_id in photo_ids
         }
         return [
-            _caption_frame(live[photo_id]) if photo_id in live else frame
+            _caption_frame(live[photo_id], item_text_card(self.coordinator, live[photo_id])) if photo_id in live else frame
             for photo_id, frame in zip(photo_ids, self._last_pair_frames)
         ]
 
@@ -1895,7 +1896,10 @@ class AlbumSlideshowCamera(Camera):
                             self._crop_hints(cur), self._crop_hints(other_item),
                             self._blur_brightness,
                         )
-                        pair_frames = [_caption_frame(cur), _caption_frame(other_item)]
+                        pair_frames = [
+                        _caption_frame(cur, item_text_card(self.coordinator, cur)),
+                        _caption_frame(other_item, item_text_card(self.coordinator, other_item)),
+                    ]
                         pair_meta = [f["captured_at"] for f in pair_frames]
                     else:
                         composed = await self._async_image_job(
