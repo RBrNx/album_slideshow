@@ -24,6 +24,7 @@ rather than failing the whole batch.
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import logging
 import math
@@ -314,7 +315,8 @@ def _extract_title(html: str) -> str | None:
     m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
     if not m:
         return None
-    title = m.group(1).strip()
+    # The page escapes the title as HTML ("&amp;" for "&").
+    title = html_lib.unescape(m.group(1)).strip()
     suffix = " - Google Photos"
     if title.endswith(suffix):
         title = title[: -len(suffix)].strip()

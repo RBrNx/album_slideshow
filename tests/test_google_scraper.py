@@ -359,6 +359,11 @@ def test_extract_title_strips_google_photos_suffix():
     assert gs._extract_title(html) == "My Holiday"
 
 
+def test_extract_title_decodes_html_entities():
+    html = "<title>Miami, Caribbean Cruise &amp; Mexico 2016 - Google Photos</title>"
+    assert gs._extract_title(html) == "Miami, Caribbean Cruise & Mexico 2016"
+
+
 def test_extract_title_returns_none_when_missing():
     assert gs._extract_title("<html></html>") is None
 # -- timestamps + byte_size -------------------------------------------------

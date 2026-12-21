@@ -243,6 +243,7 @@ def test_google_enrichment_persists_success_and_empty_results(monkeypatch):
     }, {}])
     monkeypatch.setattr(google_scraper, "fetch_photo_metadata", metadata)
     items = [_google_photo("first"), _google_photo("second")]
+    items[0].source_album_title = "Lake trip"
 
     asyncio.run(coord._enrich_google_items_background({"items": items}))
 
@@ -256,6 +257,7 @@ def test_google_enrichment_persists_success_and_empty_results(monkeypatch):
     loaded = asyncio.run(coord._load_cached_items())
     assert loaded["items"][0].camera_metadata == items[0].camera_metadata
     assert loaded["items"][0].description == "Summer by the lake"
+    assert loaded["items"][0].source_album_title == "Lake trip"
     assert loaded["items"][1].camera_metadata == {}
 
 

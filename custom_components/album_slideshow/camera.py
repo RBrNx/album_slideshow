@@ -228,6 +228,7 @@ def _caption_frame(item: MediaItem | None) -> dict[str, Any]:
         "latitude": getattr(item, "latitude", None),
         "longitude": getattr(item, "longitude", None),
         "description": getattr(item, "description", None),
+        "source_album_title": getattr(item, "source_album_title", None),
         **_camera_metadata_attributes(item),
         **_file_attributes(item),
     }

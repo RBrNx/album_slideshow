@@ -191,6 +191,9 @@ class MediaItem:
     # Entries can combine several albums, and per-photo metadata has to be
     # requested from the album that actually contains the photo.
     source_album_url: str | None = None
+    # Google Photos only: that album's title, so a slide can say which of an
+    # entry's albums a photo came from.
+    source_album_title: str | None = None
     # Runtime-only description of the stream a video is served as (see
     # ``async_video_info``); not persisted.
     video_info: dict[str, Any] | None = None
@@ -310,10 +313,11 @@ def _photo_base_key(url: str | None) -> str | None:
     return base or None
 
 
-def _tag_album(items: list[MediaItem], album_url: str) -> None:
+def _tag_album(items: list[MediaItem], album_url: str, album_title: str | None = None) -> None:
     """Record which shared album each Google item was read from."""
     for item in items:
         item.source_album_url = album_url
+        item.source_album_title = album_title
 
 
 def _merge_album_items(item_lists: list[list[MediaItem]]) -> list[MediaItem]:
@@ -1502,6 +1506,8 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     live_photo=bool(raw.get("live_photo", False)),
                     source_album_url=raw.get("source_album_url")
                     if isinstance(raw.get("source_album_url"), str) else None,
+                    source_album_title=raw.get("source_album_title")
+                    if isinstance(raw.get("source_album_title"), str) else None,
                 ))
             except Exception:
                 continue
@@ -1551,6 +1557,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     "source_path": it.source_path,
                     "live_photo": it.live_photo,
                     "source_album_url": it.source_album_url,
+                    "source_album_title": it.source_album_title,
                 }
                 for it in items
             ],
@@ -3170,7 +3177,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
 
         if len(urls) == 1:
             data = await self._fetch_google_album(session, urls[0])
-            _tag_album(data.get("items") or [], urls[0])
+            _tag_album(data.get("items") or [], urls[0], data.get("title"))
             return data
 
         # Several shared albums: fetch each, then merge into one pool. One
@@ -3193,7 +3200,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                 item_lists.append(await self._previous_album_items(url))
                 continue
             items = data.get("items") or []
-            _tag_album(items, url)
+            _tag_album(items, url, data.get("title"))
             item_lists.append(items)
 
         if len(failed) == len(urls):
