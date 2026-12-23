@@ -784,6 +784,15 @@ test("captions format camera details and standard exposure values", () => {
   assert.equal(JSON.stringify(card._captionLines({ exposure_time_seconds: 2.5 }, { show: ["exposure_time_seconds"] })), '["2.5 s"]');
 });
 
+test("captions show a Google album's text block for each photo of a pair", () => {
+  const card = Object.create(Card.prototype);
+  const frames = card._buildCaptionFrames({ caption_frames: [{ text_card: "Busted @ The Hydro 2023" }, { text_card: null }] });
+  const caption = { show: ["text_card", "description"] };
+  assert.equal(JSON.stringify(card._captionLines(frames[0], caption)), '["Busted @ The Hydro 2023"]');
+  assert.equal(JSON.stringify(card._captionLines(frames[1], caption)), '[]');
+  assert.ok(vm.runInContext("CAPTION_SHOW_OPTIONS", context).some((option) => option.value === "text_card"));
+});
+
 test("captions omit unavailable and invalid camera fields", () => {
   const card = Object.create(Card.prototype);
   const caption = { show: ["camera", "camera_model", "iso", "focal_length_mm", "aperture_f_number", "exposure_time_seconds"] };

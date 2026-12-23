@@ -170,14 +170,14 @@ def test_google_options_default_on_and_preserve_other_options(options, enabled):
     form = asyncio.run(flow.async_step_google_metadata())
     assert form["data_schema"]({}) == {
         "google_metadata": enabled, "google_location": False, "google_shown_location": False,
-        "reverse_geocode": False, "hide_home_country": False,
+        "reverse_geocode": False, "hide_home_country": False, "google_text_cards": "heading",
     }
     submit = getattr(flow, f"async_step_{form['step_id']}")
     saved = asyncio.run(submit({"google_metadata": not enabled}))
     assert saved["data"] == {
         "google_metadata": not enabled, "other": "preserved",
         "google_location": False, "google_shown_location": False, "reverse_geocode": False,
-        "hide_home_country": False,
+        "hide_home_country": False, "google_text_cards": "heading",
     }
 
 
@@ -209,16 +209,36 @@ def test_google_options_preserve_independent_location_choices():
     form = asyncio.run(flow.async_step_google_metadata())
     assert form["data_schema"]({}) == {
         "google_metadata": False, "google_location": True, "google_shown_location": False,
-        "reverse_geocode": True, "hide_home_country": True,
+        "reverse_geocode": True, "hide_home_country": True, "google_text_cards": "heading",
     }
     submit = getattr(flow, f"async_step_{form['step_id']}")
     saved = asyncio.run(submit({"google_metadata": True}))
-    assert saved["data"] == {**entry.options, "google_metadata": True, "google_shown_location": False}
+    assert saved["data"] == {
+        **entry.options, "google_metadata": True, "google_shown_location": False,
+        "google_text_cards": "heading",
+    }
     saved = asyncio.run(submit({"google_location": False, "reverse_geocode": False}))
     assert saved["data"] == {
         "google_metadata": False, "google_location": False, "google_shown_location": False,
         "reverse_geocode": False, "hide_home_country": True, "other": "preserved",
+        "google_text_cards": "heading",
     }
+
+
+def test_google_options_keep_the_chosen_text_card_placement():
+    from custom_components.album_slideshow import config_flow
+
+    entry = SimpleNamespace(data={"provider": "google_shared"}, options={"google_text_cards": "note"})
+    flow = config_flow.ConfigFlow.async_get_options_flow(entry)
+    flow.config_entry = entry
+    flow.async_show_form = lambda **kwargs: kwargs
+    flow.async_create_entry = lambda **kwargs: kwargs
+    form = asyncio.run(flow.async_step_google_metadata())
+    assert form["data_schema"]({})["google_text_cards"] == "note"
+    saved = asyncio.run(flow.async_step_google_metadata({"google_text_cards": "off"}))
+    assert saved["data"]["google_text_cards"] == "off"
+    saved = asyncio.run(flow.async_step_google_metadata({"google_text_cards": "sideways"}))
+    assert saved["data"]["google_text_cards"] == "heading"
 
 
 def test_google_options_disclose_location_privacy_in_matching_translations():
@@ -232,8 +252,10 @@ def test_google_options_disclose_location_privacy_in_matching_translations():
     assert options == translations["options"]["step"]["google_metadata"]
     assert set(options["data"]) == {
         "google_metadata", "google_location", "google_shown_location", "reverse_geocode",
-        "hide_home_country",
+        "hide_home_country", "google_text_cards",
     }
+    assert strings["selector"] == translations["selector"]
+    assert set(strings["selector"]["google_text_cards"]["options"]) == {"heading", "note", "off"}
     for disclosure in [
         "off by default", "256 KB", "precise GPS", "location sharing", "Nominatim", "history or backups",
         "anyone with the album link", "rounded", "never Google's estimates",
@@ -248,6 +270,9 @@ def test_google_enrichment_persists_success_and_empty_results(monkeypatch):
     }, {}])
     monkeypatch.setattr(google_scraper, "fetch_photo_metadata", metadata)
     items = [_google_photo("first"), _google_photo("second")]
+    items[0].source_album_title = "Lake trip"
+    items[0].text_card_before = "Day one"
+    items[0].text_card_after = "Day two"
 
     asyncio.run(coord._enrich_google_items_background({"items": items}))
 
@@ -261,6 +286,8 @@ def test_google_enrichment_persists_success_and_empty_results(monkeypatch):
     loaded = asyncio.run(coord._load_cached_items())
     assert loaded["items"][0].camera_metadata == items[0].camera_metadata
     assert loaded["items"][0].description == "Summer by the lake"
+    assert loaded["items"][0].source_album_title == "Lake trip"
+    assert (loaded["items"][0].text_card_before, loaded["items"][0].text_card_after) == ("Day one", "Day two")
     assert loaded["items"][1].camera_metadata == {}
 
 

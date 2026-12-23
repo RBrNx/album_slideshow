@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.album_slideshow import camera
 from custom_components.album_slideshow import config_flow as cf
 from custom_components.album_slideshow import coordinator as coordinator_module
 from custom_components.album_slideshow import google_scraper
@@ -151,6 +152,7 @@ def test_single_album_behaves_as_before():
     assert data["title"] == f"title of {A}"
     assert [p.source_id for p in data["items"]] == ["one", "two"]
     assert {p.source_album_url for p in data["items"]} == {A}
+    assert {p.source_album_title for p in data["items"]} == {f"title of {A}"}
 
 
 def test_several_albums_are_combined_and_tagged():
@@ -165,16 +167,30 @@ def test_several_albums_are_combined_and_tagged():
     assert data["title"] == "Photo Frame"
     by_id = {p.source_id: p.source_album_url for p in data["items"]}
     assert by_id == {"one": A, "shared": A, "two": B, "three": C}
+    titles = {p.source_id: p.source_album_title for p in data["items"]}
+    assert titles == {
+        "one": f"title of {A}", "shared": f"title of {A}",
+        "two": f"title of {B}", "three": f"title of {C}",
+    }
+
+
+def test_each_slide_photo_says_which_album_it_came_from():
+    photo = _photo("one", A)
+    photo.source_album_title = "Lake Como 2023"
+    assert camera._caption_frame(photo)["source_album_title"] == "Lake Como 2023"
+    assert camera._caption_frame(None)["source_album_title"] is None
 
 
 def test_a_failing_album_keeps_its_photos_from_the_last_refresh():
     previous = {"items": [_photo("old-b", B), _photo("old-a", A)]}
+    previous["items"][0].source_album_title = "Old B"
     coord = _coordinator([A, B], data=previous)
     coord._fetch_google_album, _ = _albums(**{A: ["new-a"], B: UpdateFailed("timeout")})
 
     data = asyncio.run(coord._update_google_shared())
 
     assert [p.source_id for p in data["items"]] == ["new-a", "old-b"]
+    assert data["items"][1].source_album_title == "Old B"
     coord._load_cached_items.assert_not_awaited()
 
 
@@ -539,3 +555,26 @@ def test_untagged_photos_are_not_attributed_to_other_albums():
     data = asyncio.run(coord._update_google_shared())
 
     assert [p.source_id for p in data["items"]] == ["new-a"]
+
+
+@pytest.mark.parametrize(("placement", "expected"), [
+    ("heading", "Busted @ The Hydro 2023"), ("note", "Next gig"), ("off", None), (None, "Busted @ The Hydro 2023"),
+])
+def test_slide_captions_use_the_chosen_album_text_block(placement, expected):
+    photo = _photo("one", A)
+    photo.text_card_before = "Busted @ The Hydro 2023"
+    photo.text_card_after = "Next gig"
+    coord = _coordinator([A])
+    if placement is not None:
+        coord.entry.options = {"google_text_cards": placement}
+    cam = camera.AlbumSlideshowCamera.__new__(camera.AlbumSlideshowCamera)
+    cam.coordinator = coord
+    assert cam._item_caption_frame(photo)["text_card"] == expected
+
+
+def test_slide_captions_have_no_text_block_without_a_coordinator_that_reads_them():
+    photo = _photo("one", A)
+    photo.text_card_before = "Heading"
+    cam = camera.AlbumSlideshowCamera.__new__(camera.AlbumSlideshowCamera)
+    cam.coordinator = object()
+    assert cam._item_caption_frame(photo)["text_card"] is None

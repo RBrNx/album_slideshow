@@ -103,7 +103,7 @@ def test_fetch_album_skips_a_photo_listed_again_with_a_new_link(monkeypatch):
         return gs._AlbumKeys("album", "auth"), "Title"
 
     async def fake_page(session, keys, page_id, *, timeout):
-        return pages[page_id]
+        return (*pages[page_id], {})
 
     monkeypatch.setattr(gs, "_fetch_album_keys", fake_keys)
     monkeypatch.setattr(gs, "_fetch_album_page", fake_page)
@@ -242,7 +242,7 @@ def test_batchexecute_parses_items_and_next_page():
         ["mk2", ["https://lh3.googleusercontent.com/bbb", 800, 600], 0, "d2"],
     ]
     body = _make_batchexecute_response(items, "next-token-123")
-    parsed_items, next_id = gs._parse_batchexecute_album_page(body)
+    parsed_items, next_id, _cards = gs._parse_batchexecute_album_page(body)
     assert next_id == "next-token-123"
     assert len(parsed_items) == 2
     assert parsed_items[0].url.startswith("https://lh3.googleusercontent.com/aaa=")
@@ -251,13 +251,13 @@ def test_batchexecute_parses_items_and_next_page():
 
 def test_batchexecute_empty_next_page_becomes_none():
     body = _make_batchexecute_response([], "")
-    items, next_id = gs._parse_batchexecute_album_page(body)
+    items, next_id, _cards = gs._parse_batchexecute_album_page(body)
     assert items == []
     assert next_id is None
 
 
 def test_batchexecute_handles_garbage():
-    items, next_id = gs._parse_batchexecute_album_page("not valid")
+    items, next_id, _cards = gs._parse_batchexecute_album_page("not valid")
     assert items == []
     assert next_id is None
 
@@ -275,7 +275,7 @@ def test_batchexecute_filters_videos():
         {"76647426": [12345]},
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
     assert items[0].url.startswith("https://lh3.googleusercontent.com/p=")
 
@@ -293,7 +293,7 @@ def test_batchexecute_filters_videos_when_duration_is_not_last():
         ["trailing", 1],
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
     assert items[0].url.startswith("https://lh3.googleusercontent.com/p=")
 
@@ -308,7 +308,7 @@ def test_batchexecute_filters_videos_with_nested_duration():
         [None, {"76647426": [9000]}],
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
 
 
@@ -357,6 +357,11 @@ def test_extract_keys_returns_none_when_absent():
 def test_extract_title_strips_google_photos_suffix():
     html = "<title>My Holiday - Google Photos</title>"
     assert gs._extract_title(html) == "My Holiday"
+
+
+def test_extract_title_decodes_html_entities():
+    html = "<title>Miami, Caribbean Cruise &amp; Mexico 2016 - Google Photos</title>"
+    assert gs._extract_title(html) == "Miami, Caribbean Cruise & Mexico 2016"
 
 
 def test_extract_title_returns_none_when_missing():
@@ -408,7 +413,7 @@ def test_album_pages_preserve_historical_capture_dates(year, source):
     if source == "html":
         items = gs.parse_album_html(_make_html([raw]))
     else:
-        items, _ = gs._parse_batchexecute_album_page(
+        items, _next, _cards = gs._parse_batchexecute_album_page(
             _make_batchexecute_response([raw], None)
         )
 
@@ -679,3 +684,59 @@ def test_sized_photo_url_keeps_small_photos_unknown_sizes_and_other_links():
     assert gs.sized_photo_url(unknown, None, None, (1280, 720)) == unknown
     other = "https://immich.example/api/assets/1/thumbnail?size=preview"
     assert gs.sized_photo_url(other, 4032, 3024, (1920, 1080)) == other
+
+
+def _text_block(position, text):
+    return ["block-" + position, {"99218341": [[1, [text]]], "101428965": [0, position]}]
+
+
+def _positioned_item(key, position):
+    return [key, [f"https://lh3.googleusercontent.com/{key}", 100, 100], 0, "d", {"101428965": [0, position]}]
+
+
+def test_batchexecute_reads_photo_positions_and_text_blocks():
+    inner = [
+        None,
+        [_positioned_item("mk1", "b2")],
+        None,
+        [_text_block("a1", "Not an album text block")],
+        [_text_block("b1", " Kneecap @ The Hydro 2026 "), _text_block("c1", ""), ["broken"]],
+    ]
+    body = ")]}'\n\n" + _json.dumps([["wrb.fr", "snAcKc", _json.dumps(inner), None, None, "generic"]])
+    items, _next, cards = gs._parse_batchexecute_album_page(body)
+    assert items[0].album_position == "b2"
+    assert cards == {"b1": "Kneecap @ The Hydro 2026"}
+
+
+def test_text_blocks_caption_the_photos_on_either_side():
+    items = [gs._parse_album_item(_positioned_item(key, position)) for key, position in [
+        ("early", "a5"), ("first-gig", "b5"), ("first-gig-2", "b6"), ("second-gig", "c5"),
+    ]]
+    items.append(gs._parse_album_item(["no-position", ["https://lh3.googleusercontent.com/x", 1, 1]]))
+    gs._assign_text_cards(items, {"c0": "Second gig", "b0": "First gig"})
+
+    assert [(it.text_card_before, it.text_card_after) for it in items] == [
+        (None, "First gig"),
+        ("First gig", "Second gig"),
+        ("First gig", "Second gig"),
+        ("Second gig", None),
+        (None, None),
+    ]
+
+
+def test_fetch_album_assigns_text_blocks_across_pages(monkeypatch):
+    pages = {
+        None: ([gs._parse_album_item(_positioned_item("one", "b1"))], "page-2", {"a0": "Heading"}),
+        "page-2": ([gs._parse_album_item(_positioned_item("two", "c1"))], None, {"a0": "Heading", "c0": "Later"}),
+    }
+
+    async def fake_keys(session, share_url, *, timeout):
+        return gs._AlbumKeys("album", "auth"), "Title"
+
+    async def fake_page(session, keys, page_id, *, timeout):
+        return pages[page_id]
+
+    monkeypatch.setattr(gs, "_fetch_album_keys", fake_keys)
+    monkeypatch.setattr(gs, "_fetch_album_page", fake_page)
+    _title, items = asyncio.run(gs.fetch_album(None, "https://photos.app.goo.gl/album"))
+    assert [it.text_card_before for it in items] == ["Heading", "Later"]

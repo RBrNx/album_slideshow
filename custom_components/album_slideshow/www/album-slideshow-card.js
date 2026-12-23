@@ -97,7 +97,7 @@ const CAMERA_CAPTION_FIELDS = [
   "iso", "exposure_time_seconds",
 ];
 const CAPTION_FIELDS = [
-  "date", "location", "description", "camera", ...CAMERA_CAPTION_FIELDS,
+  "date", "location", "description", "text_card", "camera", ...CAMERA_CAPTION_FIELDS,
   "filename", "path", "video_duration", "video_version", "current_date", "current_time", "weather",
 ];
 const LIVE_CAPTION_FIELDS = new Set(["current_date", "current_time", "weather"]);
@@ -1944,8 +1944,8 @@ function createAlbumSlideshowCardClass(Base) {
         add(field, this._weatherCaption(clockStyle ? { ...cap, weather_display: "icon_temperature" } : cap, clockStyle));
       } else if (field === "location") {
         if (frame.location) add(field, String(frame.location));
-      } else if (field === "description") {
-        if (frame.description) add(field, String(frame.description));
+      } else if (field === "description" || field === "text_card") {
+        if (frame[field]) add(field, String(frame[field]));
       } else if (field === "filename" || field === "path") {
         if (typeof frame[field] === "string") add(field, frame[field].trim());
       } else if (field === "video_duration") {
@@ -2442,6 +2442,7 @@ const CAPTION_SHOW_OPTIONS = [
   { value: "date", label: "Photo date" },
   { value: "location", label: "Location" },
   { value: "description", label: "Description" },
+  { value: "text_card", label: "Album text (Google)" },
   { value: "camera", label: "Camera (make and model)" },
   { value: "camera_make", label: "Camera make" },
   { value: "camera_model", label: "Camera model" },

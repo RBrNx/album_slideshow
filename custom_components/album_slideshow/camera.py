@@ -220,7 +220,7 @@ def _camera_metadata_attributes(item: MediaItem | None) -> dict[str, Any]:
     }
 
 
-def _caption_frame(item: MediaItem | None) -> dict[str, Any]:
+def _caption_frame(item: MediaItem | None, text_card: str | None = None) -> dict[str, Any]:
     """Caption metadata for one photo of a slide."""
     return {
         "captured_at": _ts_to_iso(getattr(item, "captured_at", None)),
@@ -228,6 +228,8 @@ def _caption_frame(item: MediaItem | None) -> dict[str, Any]:
         "latitude": getattr(item, "latitude", None),
         "longitude": getattr(item, "longitude", None),
         "description": getattr(item, "description", None),
+        "source_album_title": getattr(item, "source_album_title", None),
+        "text_card": text_card,
         **_camera_metadata_attributes(item),
         **_file_attributes(item),
     }
@@ -681,7 +683,7 @@ class AlbumSlideshowCamera(Camera):
         the slide was rendered still shows.
         """
         if not self._last_pair_frames:
-            return [{**_caption_frame(cur), **self._video_info_attributes()}]
+            return [{**self._item_caption_frame(cur), **self._video_info_attributes()}]
         photo_ids = self._current_frame.meta.get("photo_ids", []) if self._current_frame else []
         if len(photo_ids) != len(self._last_pair_frames):
             return self._last_pair_frames
@@ -690,9 +692,14 @@ class AlbumSlideshowCamera(Camera):
             if item.photo_id and item.photo_id in photo_ids
         }
         return [
-            _caption_frame(live[photo_id]) if photo_id in live else frame
+            self._item_caption_frame(live[photo_id]) if photo_id in live else frame
             for photo_id, frame in zip(photo_ids, self._last_pair_frames)
         ]
+
+    def _item_caption_frame(self, item: MediaItem | None) -> dict[str, Any]:
+        """Caption metadata for one photo, with the album text block the entry shows."""
+        text_card_for = getattr(self.coordinator, "text_card_for", None)
+        return _caption_frame(item, text_card_for(item) if text_card_for else None)
 
     @property
     def entity_picture(self) -> str | None:
@@ -1894,7 +1901,7 @@ class AlbumSlideshowCamera(Camera):
                             self._crop_hints(cur), self._crop_hints(other_item),
                             self._blur_brightness,
                         )
-                        pair_frames = [_caption_frame(cur), _caption_frame(other_item)]
+                        pair_frames = [self._item_caption_frame(cur), self._item_caption_frame(other_item)]
                         pair_meta = [f["captured_at"] for f in pair_frames]
                     else:
                         composed = await self._async_image_job(
