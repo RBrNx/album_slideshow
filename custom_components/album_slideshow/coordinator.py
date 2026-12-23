@@ -178,7 +178,7 @@ class MediaItem:
     # The lookup of the location Google shows album viewers has run, and
     # whether the coordinates came from it rather than the photo's own GPS.
     google_shown_location_scanned: bool = False
-    google_shown_location: bool = False
+    location_from_google_shown: bool = False
     # True when ``location`` came from our OpenStreetMap lookup rather than
     # the provider, so it can be re-formatted from the place cache.
     location_geocoded: bool = False
@@ -742,6 +742,15 @@ def _read_exif_from_bytes(
     return out
 
 
+def is_valid_gps(latitude: Any, longitude: Any) -> bool:
+    """True for finite, in-range coordinates other than the ``(0, 0)`` no-fix value."""
+    return (
+        all(type(value) in (int, float) and math.isfinite(value) for value in (latitude, longitude))
+        and -90 <= latitude <= 90 and -180 <= longitude <= 180
+        and (abs(latitude) > 1e-6 or abs(longitude) > 1e-6)
+    )
+
+
 def _read_gps_from_header(data: bytes) -> dict[str, float]:
     """Read GPS from an original-image prefix; raise ``ValueError`` if it is too short to tell."""
     if data[:2] == b"\xff\xd8":
@@ -1187,7 +1196,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     item.location_geocoded = previous.location_geocoded
                     item.google_location_scanned = previous.google_location_scanned
                     item.google_shown_location_scanned = previous.google_shown_location_scanned
-                    item.google_shown_location = previous.google_shown_location
+                    item.location_from_google_shown = previous.location_from_google_shown
             self._apply_google_location_privacy(items)
             await self._relabel_from_place_cache(items)
             self._schedule_enrichment(data)
@@ -1344,22 +1353,29 @@ class AlbumCoordinator(DataUpdateCoordinator):
             return False
         latitude = metadata.get("latitude")
         longitude = metadata.get("longitude")
-        if (
-            all(type(value) in (int, float) and math.isfinite(value)
-                for value in (latitude, longitude))
-            and -90 <= latitude <= 90 and -180 <= longitude <= 180
-            and (abs(latitude) > 1e-6 or abs(longitude) > 1e-6)
-        ):
+        if is_valid_gps(latitude, longitude):
             item.latitude, item.longitude = latitude, longitude
-            item.google_shown_location = False
+            item.location_from_google_shown = False
             item.location = None
             item.location_geocoded = False
-        elif not item.google_shown_location:
+        elif not item.location_from_google_shown:
             item.latitude = item.longitude = None
             item.location = None
             item.location_geocoded = False
         item.google_location_scanned = True
         return True
+
+    async def _scan_google_shown_location(self, session, item: MediaItem, keys: Any) -> None:
+        """Fill a photo's coordinates from the location Google shows album viewers."""
+        from . import google_scraper
+
+        coordinates = await google_scraper.fetch_photo_shown_location(session, keys, item.source_id)
+        if coordinates is not None:
+            item.latitude, item.longitude = coordinates
+            item.location = None
+            item.location_geocoded = False
+            item.location_from_google_shown = True
+        item.google_shown_location_scanned = True
 
     @property
     def google_reverse_geocode_enabled(self) -> bool:
@@ -1379,16 +1395,16 @@ class AlbumCoordinator(DataUpdateCoordinator):
                 item.location_geocoded = False
                 item.google_location_scanned = False
                 item.google_shown_location_scanned = False
-                item.google_shown_location = False
+                item.location_from_google_shown = False
                 continue
             if not self.google_shown_location_enabled:
-                if item.google_shown_location:
+                if item.location_from_google_shown:
                     item.latitude = None
                     item.longitude = None
                     item.location = None
                     item.location_geocoded = False
                 item.google_shown_location_scanned = False
-                item.google_shown_location = False
+                item.location_from_google_shown = False
             if not self.google_reverse_geocode_enabled:
                 item.location = None
                 item.location_geocoded = False
@@ -1565,7 +1581,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     } if isinstance(raw.get("camera_metadata"), dict) else None,
                     google_location_scanned=bool(raw.get("google_location_scanned", False)),
                     google_shown_location_scanned=bool(raw.get("google_shown_location_scanned", False)),
-                    google_shown_location=bool(raw.get("google_shown_location", False)),
+                    location_from_google_shown=bool(raw.get("location_from_google_shown", False)),
                     location_geocoded=bool(raw.get("location_geocoded", False)),
                     video_url=raw.get("video_url") if isinstance(raw.get("video_url"), str) else None,
                     duration_ms=raw.get("duration_ms") if isinstance(raw.get("duration_ms"), int) else None,
@@ -1617,7 +1633,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     "camera_metadata": it.camera_metadata,
                     "google_location_scanned": it.google_location_scanned,
                     "google_shown_location_scanned": it.google_shown_location_scanned,
-                    "google_shown_location": it.google_shown_location,
+                    "location_from_google_shown": it.location_from_google_shown,
                     "location_geocoded": it.location_geocoded,
                     "video_url": it.video_url,
                     "duration_ms": it.duration_ms,
@@ -2902,15 +2918,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
                             if self._needs_google_shown_location(item):
                                 if gps_requested:
                                     await asyncio.sleep(_GOOGLE_METADATA_INTERVAL)
-                                coordinates = await google_scraper.fetch_photo_shown_location(
-                                    session, await album_keys(item), item.source_id,
-                                )
-                                if coordinates is not None:
-                                    item.latitude, item.longitude = coordinates
-                                    item.location = None
-                                    item.location_geocoded = False
-                                    item.google_shown_location = True
-                                item.google_shown_location_scanned = True
+                                await self._scan_google_shown_location(session, item, await album_keys(item))
                             elif not gps_readable:
                                 continue
                         else:

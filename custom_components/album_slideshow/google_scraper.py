@@ -31,7 +31,7 @@ import re
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from .coordinator import MediaItem
+from .coordinator import MediaItem, is_valid_gps
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,6 +63,8 @@ _SIZE_SUFFIX_RE = re.compile(r"=[wh]\d+(?:-[a-z0-9]+)*$", re.IGNORECASE)
 _VIDEO_DURATION_KEY = 76647426  # presence indicates a video; we skip those
 _LIVEPHOTO_KEY = 146008172
 _LOCATION_HEADER_BYTES = 256 * 1024
+_PHOTO_DETAIL_BYTES = 1024 * 1024
+_BATCHEXECUTE_URL = "https://photos.google.com/u/0/_/PhotosUi/data/batchexecute"
 
 
 class _AlbumKeys:
@@ -185,38 +187,12 @@ async def fetch_photo_metadata(
     session, keys: _AlbumKeys, media_key: str, *, timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Read camera metadata and description from Google's public photo endpoint."""
-    payload = [media_key, None, keys.auth_key, None, keys.album_key]
-    envelope = json.dumps([[["VrseUb", json.dumps(payload), None, "generic"]]])
-    endpoint = "https://photos.google.com/u/0/_/PhotosUi/data/batchexecute"
-    headers = {
-        "User-Agent": _BROWSER_UA,
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-        "Origin": "https://photos.google.com",
-        "Referer": f"https://photos.google.com/share/{keys.album_key}?key={keys.auth_key}",
-    }
-    async with session.post(
-        endpoint, params={"rpcids": "VrseUb", "source-path": f"/share/{keys.album_key}"},
-        headers=headers, data=f"f.req={quote(envelope)}", timeout=timeout,
-        allow_redirects=False,
-    ) as response:
-        body = await _read_metadata_body(response, 1024 * 1024)
-    for line in body.splitlines():
-        try:
-            entries = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if (
-                isinstance(entry, list) and len(entry) >= 3
-                and entry[:2] == ["wrb.fr", "VrseUb"] and isinstance(entry[2], str)
-            ):
-                detail = json.loads(entry[2])
-                if _metadata_value(detail, 0, 0) != media_key:
-                    raise ValueError("Google photo metadata identity mismatch")
-                return parse_photo_metadata(detail)
-    raise ValueError("Google photo metadata response unavailable")
+    detail = await _fetch_photo_detail(
+        session, keys, media_key, rpc_id="VrseUb",
+        payload=[media_key, None, keys.auth_key, None, keys.album_key],
+        version="generic", source_path=f"/share/{keys.album_key}", timeout=timeout,
+    )
+    return parse_photo_metadata(detail)
 
 
 async def fetch_photo_shown_location(
@@ -228,8 +204,22 @@ async def fetch_photo_shown_location(
     viewers where the photo was taken, sometimes rounded. This asks the same
     public endpoint the photo page uses, without a Google login.
     """
-    payload = [media_key, None, keys.auth_key, None, None, [2]]
-    envelope = json.dumps([[["fDcn4b", json.dumps(payload), None, "1"]]])
+    # The trailing ``[2]`` and the "1" version are what the shared photo page
+    # itself sends for this call; their meaning is undocumented.
+    detail = await _fetch_photo_detail(
+        session, keys, media_key, rpc_id="fDcn4b",
+        payload=[media_key, None, keys.auth_key, None, None, [2]],
+        version="1", source_path=f"/share/{keys.album_key}/photo/{media_key}", timeout=timeout,
+    )
+    return parse_shown_location(detail)
+
+
+async def _fetch_photo_detail(
+    session, keys: _AlbumKeys, media_key: str, *, rpc_id: str, payload: list[Any],
+    version: str, source_path: str, timeout: float,
+) -> Any:
+    """Call one public per-photo batchexecute RPC and return its decoded detail."""
+    envelope = json.dumps([[[rpc_id, json.dumps(payload), None, version]]])
     headers = {
         "User-Agent": _BROWSER_UA,
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -237,12 +227,11 @@ async def fetch_photo_shown_location(
         "Referer": f"https://photos.google.com/share/{keys.album_key}?key={keys.auth_key}",
     }
     async with session.post(
-        "https://photos.google.com/_/PhotosUi/data/batchexecute",
-        params={"rpcids": "fDcn4b", "source-path": f"/share/{keys.album_key}/photo/{media_key}"},
+        _BATCHEXECUTE_URL, params={"rpcids": rpc_id, "source-path": source_path},
         headers=headers, data=f"f.req={quote(envelope)}", timeout=timeout,
         allow_redirects=False,
     ) as response:
-        body = await _read_metadata_body(response, 1024 * 1024)
+        body = await _read_metadata_body(response, _PHOTO_DETAIL_BYTES)
     for line in body.splitlines():
         try:
             entries = json.loads(line)
@@ -253,13 +242,13 @@ async def fetch_photo_shown_location(
         for entry in entries:
             if (
                 isinstance(entry, list) and len(entry) >= 3
-                and entry[:2] == ["wrb.fr", "fDcn4b"] and isinstance(entry[2], str)
+                and entry[:2] == ["wrb.fr", rpc_id] and isinstance(entry[2], str)
             ):
                 detail = json.loads(entry[2])
                 if _metadata_value(detail, 0, 0) != media_key:
-                    raise ValueError("Google photo location identity mismatch")
-                return parse_shown_location(detail)
-    raise ValueError("Google photo location response unavailable")
+                    raise ValueError(f"Google photo {rpc_id} identity mismatch")
+                return detail
+    raise ValueError(f"Google photo {rpc_id} response unavailable")
 
 
 def parse_shown_location(detail: Any) -> tuple[float, float] | None:
@@ -276,11 +265,7 @@ def parse_shown_location(detail: Any) -> tuple[float, float] | None:
     if len(coordinates) != 2 or not all(type(value) is int for value in coordinates):
         return None
     latitude, longitude = coordinates[0] / 1e7, coordinates[1] / 1e7
-    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-        return None
-    if coordinates == [0, 0]:
-        return None
-    return latitude, longitude
+    return (latitude, longitude) if is_valid_gps(latitude, longitude) else None
 
 
 async def _read_metadata_body(response, limit: int) -> str:
@@ -445,10 +430,7 @@ async def _fetch_album_page(
     envelope = json.dumps([[["snAcKc", inner, None, "generic"]]])
     form = f"f.req={quote(envelope)}"
 
-    url = (
-        "https://photos.google.com/u/0/_/PhotosUi/data/batchexecute"
-        f"?rpcids=snAcKc&source-path=/share/{quote(keys.album_key)}"
-    )
+    url = f"{_BATCHEXECUTE_URL}?rpcids=snAcKc&source-path=/share/{quote(keys.album_key)}"
     headers = {
         "User-Agent": _BROWSER_UA,
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",

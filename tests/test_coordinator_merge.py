@@ -448,14 +448,14 @@ def test_google_shown_location_fills_a_photo_without_gps(monkeypatch):
     asyncio.run(coord._enrich_google_items_background({"items": [item]}))
 
     assert (item.latitude, item.longitude) == (45.4838, 9.1875)
-    assert item.google_location_scanned and item.google_shown_location_scanned and item.google_shown_location
+    assert item.google_location_scanned and item.google_shown_location_scanned and item.location_from_google_shown
     assert shown_location.await_args.args[2] == "photo-key"
     assert not coord._needs_enrichment(item)
     saved = coord._items_cache_store.async_save.call_args.args[0]
     coord._items_cache_store.async_load.return_value = saved
     loaded = asyncio.run(coord._load_cached_items())["items"][0]
     assert (loaded.latitude, loaded.longitude) == (45.4838, 9.1875)
-    assert loaded.google_shown_location_scanned and loaded.google_shown_location
+    assert loaded.google_shown_location_scanned and loaded.location_from_google_shown
 
 
 def test_google_shown_location_is_not_needed_when_the_original_has_gps(monkeypatch):
@@ -467,7 +467,7 @@ def test_google_shown_location_is_not_needed_when_the_original_has_gps(monkeypat
     asyncio.run(coord._enrich_google_items_background({"items": [item]}))
 
     assert (item.latitude, item.longitude) == (37.4, -122.1)
-    assert item.google_shown_location is False
+    assert item.location_from_google_shown is False
     shown_location.assert_not_awaited()
 
 
@@ -514,14 +514,14 @@ def test_google_turning_shown_location_off_removes_only_its_locations(monkeypatc
     )
     from_google = _google_photo(
         "shown", latitude=45.4838, longitude=9.1875, location="Milan", google_location_scanned=True,
-        google_shown_location_scanned=True, google_shown_location=True,
+        google_shown_location_scanned=True, location_from_google_shown=True,
     )
 
     coord._apply_google_location_privacy([from_original, from_google])
 
     assert (from_original.latitude, from_original.longitude) == (37.4, -122.1)
     assert from_google.latitude is from_google.longitude is from_google.location is None
-    assert not from_google.google_shown_location_scanned and not from_google.google_shown_location
+    assert not from_google.google_shown_location_scanned and not from_google.location_from_google_shown
     coord.entry.options["google_shown_location"] = True
     assert coord._needs_enrichment(from_google)
 
@@ -529,13 +529,49 @@ def test_google_turning_shown_location_off_removes_only_its_locations(monkeypatc
 def test_google_shown_location_survives_a_later_read_of_an_original_without_gps(monkeypatch):
     coord, _, shown_location = _shown_location_coordinator(monkeypatch, {})
     item = _google_photo(
-        latitude=45.4838, longitude=9.1875, google_shown_location_scanned=True, google_shown_location=True,
+        latitude=45.4838, longitude=9.1875, google_shown_location_scanned=True, location_from_google_shown=True,
     )
 
     asyncio.run(coord._enrich_google_items_background({"items": [item]}))
 
     assert item.google_location_scanned is True
     assert (item.latitude, item.longitude) == (45.4838, 9.1875)
+    shown_location.assert_not_awaited()
+
+
+def test_google_gps_in_a_reread_original_replaces_the_shown_location(monkeypatch):
+    coord, _, shown_location = _shown_location_coordinator(
+        monkeypatch, {"latitude": 37.4, "longitude": -122.1},
+    )
+    item = _google_photo(
+        latitude=45.4838, longitude=9.1875, location="Milan",
+        google_shown_location_scanned=True, location_from_google_shown=True,
+    )
+
+    asyncio.run(coord._enrich_google_items_background({"items": [item]}))
+
+    assert (item.latitude, item.longitude) == (37.4, -122.1)
+    assert item.google_location_scanned and not item.location_from_google_shown
+    assert item.location is None
+    shown_location.assert_not_awaited()
+
+
+def test_google_refresh_keeps_a_shown_location_while_the_original_is_retried(monkeypatch):
+    coord, header, shown_location = _shown_location_coordinator(monkeypatch, None)
+    header.return_value = b"truncated"
+    coord._items_cache_store.async_load.return_value = {"items": [{
+        "url": "old-url", "source_id": "photo-key", "latitude": 45.4838, "longitude": 9.1875,
+        "google_shown_location_scanned": True, "location_from_google_shown": True,
+    }]}
+    coord._update_google_shared = AsyncMock(return_value={"items": [_google_photo()]})
+    coord.hass.async_create_background_task = lambda job, name: job
+
+    item = asyncio.run(coord._async_update_data())["items"][0]
+    asyncio.run(coord._enrichment_task)
+
+    assert (item.latitude, item.longitude) == (45.4838, 9.1875)
+    assert item.location_from_google_shown and not item.google_location_scanned
+    header.assert_awaited_once()
     shown_location.assert_not_awaited()
 
 
