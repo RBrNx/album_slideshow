@@ -19,6 +19,8 @@ CONF_GOOGLE_METADATA = "google_metadata"
 DEFAULT_GOOGLE_METADATA = True
 CONF_GOOGLE_LOCATION = "google_location"
 DEFAULT_GOOGLE_LOCATION = False
+CONF_GOOGLE_SHOWN_LOCATION = "google_shown_location"
+DEFAULT_GOOGLE_SHOWN_LOCATION = False
 DEFAULT_GOOGLE_REVERSE_GEOCODE = False
 # Google Photos "Add text" blocks: shown as the caption of the photos after
 # the block (a heading), the photos before it (a note), or not at all.

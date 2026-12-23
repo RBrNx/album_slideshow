@@ -107,6 +107,7 @@ album's **Configure** button, then **Photo metadata and privacy**. Location has 
 | Setting | Default | Effect |
 |---------|---------|--------|
 | **Read original photo GPS (opt-in)** | Off | Fetches up to 256 KB of each original photo to extract embedded GPS into the existing `latitude` / `longitude` camera attributes |
+| **Fill in missing GPS from the location Google shows album viewers (opt-in)** | Off | When GPS reading is also enabled, asks Google's public photo page where each photo without GPS in its original was taken |
 | **Look up GPS place names via OpenStreetMap (opt-in)** | Off | When GPS reading is also enabled, sends coordinates to the public Nominatim service and fills the existing `location` attribute and caption field |
 | **Hide the country for places in your home country** | Off | Leaves the country out of place names for photos taken in the country set in Home Assistant's general settings |
 
@@ -134,6 +135,16 @@ not download the full original to work around the header cap. GPS stored beyond
 the cap may therefore be missed.
 This reads embedded camera GPS, not locations added, edited, or estimated in
 Google Photos. No additional per-photo sensors are created.
+
+Google can leave GPS out of a shared original even with location sharing on,
+while the photo page still shows album viewers where it was taken. **Fill in
+missing GPS from the location Google shows album viewers** reads that location
+for each photo whose original had none: one extra request per photo, using
+the same public page anyone with the album link can open, without a Google
+login. Google may round it (to within about 100 m), and only locations Google
+marks as coming from the camera are used, not its estimates. Turning the option
+on looks up the photos that have no location yet, without rescanning the
+originals; turning it off removes the locations it found.
 
 ### Google Photos Limits
 
