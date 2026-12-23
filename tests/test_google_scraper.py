@@ -242,7 +242,7 @@ def test_batchexecute_parses_items_and_next_page():
         ["mk2", ["https://lh3.googleusercontent.com/bbb", 800, 600], 0, "d2"],
     ]
     body = _make_batchexecute_response(items, "next-token-123")
-    parsed_items, next_id = gs._parse_batchexecute_album_page(body)
+    parsed_items, next_id, _cards = gs._parse_batchexecute_album_page(body)
     assert next_id == "next-token-123"
     assert len(parsed_items) == 2
     assert parsed_items[0].url.startswith("https://lh3.googleusercontent.com/aaa=")
@@ -251,13 +251,13 @@ def test_batchexecute_parses_items_and_next_page():
 
 def test_batchexecute_empty_next_page_becomes_none():
     body = _make_batchexecute_response([], "")
-    items, next_id = gs._parse_batchexecute_album_page(body)
+    items, next_id, _cards = gs._parse_batchexecute_album_page(body)
     assert items == []
     assert next_id is None
 
 
 def test_batchexecute_handles_garbage():
-    items, next_id = gs._parse_batchexecute_album_page("not valid")
+    items, next_id, _cards = gs._parse_batchexecute_album_page("not valid")
     assert items == []
     assert next_id is None
 
@@ -275,7 +275,7 @@ def test_batchexecute_filters_videos():
         {"76647426": [12345]},
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
     assert items[0].url.startswith("https://lh3.googleusercontent.com/p=")
 
@@ -293,7 +293,7 @@ def test_batchexecute_filters_videos_when_duration_is_not_last():
         ["trailing", 1],
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
     assert items[0].url.startswith("https://lh3.googleusercontent.com/p=")
 
@@ -308,7 +308,7 @@ def test_batchexecute_filters_videos_with_nested_duration():
         [None, {"76647426": [9000]}],
     ]
     body = _make_batchexecute_response([photo, video], None)
-    items, _ = gs._parse_batchexecute_album_page(body)
+    items, _next, _cards = gs._parse_batchexecute_album_page(body)
     assert len(items) == 1
 
 
@@ -413,7 +413,7 @@ def test_album_pages_preserve_historical_capture_dates(year, source):
     if source == "html":
         items = gs.parse_album_html(_make_html([raw]))
     else:
-        items, _ = gs._parse_batchexecute_album_page(
+        items, _next, _cards = gs._parse_batchexecute_album_page(
             _make_batchexecute_response([raw], None)
         )
 
@@ -640,11 +640,11 @@ def test_batchexecute_reads_photo_positions_and_text_blocks():
         None,
         [_positioned_item("mk1", "b2")],
         None,
-        [],
+        [_text_block("a1", "Not an album text block")],
         [_text_block("b1", " Kneecap @ The Hydro 2026 "), _text_block("c1", ""), ["broken"]],
     ]
     body = ")]}'\n\n" + _json.dumps([["wrb.fr", "snAcKc", _json.dumps(inner), None, None, "generic"]])
-    items, _next, cards = gs._parse_batchexecute_album_page_with_cards(body)
+    items, _next, cards = gs._parse_batchexecute_album_page(body)
     assert items[0].album_position == "b2"
     assert cards == {"b1": "Kneecap @ The Hydro 2026"}
 

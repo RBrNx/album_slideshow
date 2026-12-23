@@ -39,8 +39,8 @@ from .const import (
     CONF_HIDE_HOME_COUNTRY,
     CONF_GOOGLE_TEXT_CARDS,
     DEFAULT_GOOGLE_TEXT_CARDS,
-    TEXT_CARDS_AFTER,
-    TEXT_CARDS_BEFORE,
+    TEXT_CARDS_HEADING,
+    TEXT_CARDS_NOTE,
     DEFAULT_HIDE_HOME_COUNTRY,
     CONF_OSM_PLACE_NAMES,
     DEFAULT_OSM_PLACE_NAMES,
@@ -321,19 +321,6 @@ def _photo_base_key(url: str | None) -> str | None:
     base = url.split("?", 1)[0]
     base = _PHOTO_SIZE_SUFFIX_RE.sub("", base)
     return base or None
-
-
-def item_text_card(coordinator: Any, item: MediaItem | None) -> str | None:
-    """The album text block that captions this photo, per the entry's option."""
-    if item is None or getattr(coordinator, "provider", None) != PROVIDER_GOOGLE_SHARED:
-        return None
-    options = getattr(getattr(coordinator, "entry", None), "options", None) or {}
-    placement = options.get(CONF_GOOGLE_TEXT_CARDS, DEFAULT_GOOGLE_TEXT_CARDS)
-    if placement == TEXT_CARDS_BEFORE:
-        return getattr(item, "text_card_before", None)
-    if placement == TEXT_CARDS_AFTER:
-        return getattr(item, "text_card_after", None)
-    return None
 
 
 def _tag_album(items: list[MediaItem], album_url: str, album_title: str | None = None) -> None:
@@ -1329,6 +1316,18 @@ class AlbumCoordinator(DataUpdateCoordinator):
         return self.provider == PROVIDER_GOOGLE_SHARED and bool(
             options.get(CONF_GOOGLE_LOCATION, DEFAULT_GOOGLE_LOCATION)
         )
+
+    def text_card_for(self, item: MediaItem | None) -> str | None:
+        """The album text block that captions this photo, per the entry's option."""
+        if item is None:
+            return None
+        options = getattr(getattr(self, "entry", None), "options", None) or {}
+        placement = options.get(CONF_GOOGLE_TEXT_CARDS, DEFAULT_GOOGLE_TEXT_CARDS)
+        if placement == TEXT_CARDS_HEADING:
+            return item.text_card_before
+        if placement == TEXT_CARDS_NOTE:
+            return item.text_card_after
+        return None
 
     @property
     def google_reverse_geocode_enabled(self) -> bool:

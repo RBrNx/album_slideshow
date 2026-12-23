@@ -162,22 +162,17 @@ def _assign_text_cards(items: list[MediaItem], cards: dict[str, str]) -> None:
 
 
 def _parse_text_cards(inner: list[Any]) -> dict[str, str]:
-    """Read an album's "Add text" blocks as {sort key: text}.
-
-    They come back with every page, in a list beside the photos.
-    """
+    """Read an album's "Add text" blocks, ``inner[4]``, as {sort key: text}."""
+    section = inner[4] if len(inner) > 4 and isinstance(inner[4], list) else []
     cards: dict[str, str] = {}
-    for index, section in enumerate(inner):
-        if index == 1 or not isinstance(section, list):
+    for entry in section:
+        if not (isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], dict)):
             continue
-        for entry in section:
-            if not (isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], dict)):
-                continue
-            fields = entry[1]
-            text = _metadata_value(fields.get(_TEXT_KEY), 0, 1, 0)
-            position = _position_of(fields)
-            if isinstance(text, str) and text.strip() and position is not None:
-                cards[position] = text.strip()
+        fields = entry[1]
+        text = _metadata_value(fields.get(_TEXT_KEY), 0, 1, 0)
+        position = _position_of(fields)
+        if isinstance(text, str) and text.strip() and position is not None:
+            cards[position] = text.strip()
     return cards
 
 
@@ -462,15 +457,10 @@ async def _fetch_album_page(
     async with session.post(url, data=form, headers=headers, timeout=timeout) as resp:
         resp.raise_for_status()
         body = await resp.text()
-    return _parse_batchexecute_album_page_with_cards(body)
+    return _parse_batchexecute_album_page(body)
 
 
-def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | None]:
-    items, next_page, _cards = _parse_batchexecute_album_page_with_cards(body)
-    return items, next_page
-
-
-def _parse_batchexecute_album_page_with_cards(
+def _parse_batchexecute_album_page(
     body: str,
 ) -> tuple[list[MediaItem], str | None, dict[str, str]]:
     """Parse a batchexecute response for one snAcKc call.

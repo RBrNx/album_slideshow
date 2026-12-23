@@ -172,6 +172,7 @@ Choose these in a caption's **Content > Add** picker, or list them in `caption.s
 | `weather` | Current condition and temperature, a weather icon and temperature, or the temperature alone from a selected weather entity, or the selected sensor's state and units |
 | `location` | Source location or reverse-geocoded place name |
 | `description` | Photo description |
+| `text_card` | The Google shared album's "Add text" block for this photo (see [Album text blocks](provider-setup.md#album-text-blocks)) |
 | `camera` | Camera make and model together, without a duplicated brand |
 | `camera_make` | Camera brand only |
 | `camera_model` | Camera model only |

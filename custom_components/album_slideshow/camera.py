@@ -43,7 +43,7 @@ from .const import (
 from . import image_processing as ip
 from . import playlist
 from . import video
-from .coordinator import AlbumCoordinator, MediaItem, item_text_card
+from .coordinator import AlbumCoordinator, MediaItem
 from .google_scraper import sized_photo_url
 from .store import SlideshowStore
 from .viewers import async_get_tracker
@@ -683,7 +683,7 @@ class AlbumSlideshowCamera(Camera):
         the slide was rendered still shows.
         """
         if not self._last_pair_frames:
-            return [{**_caption_frame(cur, item_text_card(self.coordinator, cur)), **self._video_info_attributes()}]
+            return [{**self._item_caption_frame(cur), **self._video_info_attributes()}]
         photo_ids = self._current_frame.meta.get("photo_ids", []) if self._current_frame else []
         if len(photo_ids) != len(self._last_pair_frames):
             return self._last_pair_frames
@@ -692,9 +692,14 @@ class AlbumSlideshowCamera(Camera):
             if item.photo_id and item.photo_id in photo_ids
         }
         return [
-            _caption_frame(live[photo_id], item_text_card(self.coordinator, live[photo_id])) if photo_id in live else frame
+            self._item_caption_frame(live[photo_id]) if photo_id in live else frame
             for photo_id, frame in zip(photo_ids, self._last_pair_frames)
         ]
+
+    def _item_caption_frame(self, item: MediaItem | None) -> dict[str, Any]:
+        """Caption metadata for one photo, with the album text block the entry shows."""
+        text_card_for = getattr(self.coordinator, "text_card_for", None)
+        return _caption_frame(item, text_card_for(item) if text_card_for else None)
 
     @property
     def entity_picture(self) -> str | None:
@@ -1896,10 +1901,7 @@ class AlbumSlideshowCamera(Camera):
                             self._crop_hints(cur), self._crop_hints(other_item),
                             self._blur_brightness,
                         )
-                        pair_frames = [
-                        _caption_frame(cur, item_text_card(self.coordinator, cur)),
-                        _caption_frame(other_item, item_text_card(self.coordinator, other_item)),
-                    ]
+                        pair_frames = [self._item_caption_frame(cur), self._item_caption_frame(other_item)]
                         pair_meta = [f["captured_at"] for f in pair_frames]
                     else:
                         composed = await self._async_image_job(

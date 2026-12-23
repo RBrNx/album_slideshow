@@ -283,8 +283,8 @@
   "selector": {
     "google_text_cards": {
       "options": {
-        "before": "Caption the photos after it (heading)",
-        "after": "Caption the photos before it (note)",
+        "heading": "Caption the photos after it (heading)",
+        "note": "Caption the photos before it (note)",
         "off": "Don't show"
       }
     }
