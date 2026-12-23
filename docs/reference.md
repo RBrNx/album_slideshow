@@ -210,7 +210,7 @@ The slideshow camera exposes per-frame metadata as attributes (use with `state_a
 | `google_metadata_enabled` | bool | Whether optional Google photo metadata fetching is enabled for this slideshow |
 | `google_location_enabled` | bool | Whether the separate original-photo GPS opt-in is enabled; defaults to false |
 | `google_reverse_geocode_enabled` | bool | Whether both Google GPS reading and external place-name lookup are enabled; defaults to false |
-| `caption_frames` | list | Structured per-image metadata: one entry for a normal slide, two (top/left first) for a pair. Each entry has `captured_at`, `location`, `latitude`, `longitude`, `description`, `filename`, the camera/exposure fields above, and for a video slide the `video_*` stream fields below. The card can display these in captions. |
+| `caption_frames` | list | Structured per-image metadata: one entry for a normal slide, two (top/left first) for a pair. Each entry has `captured_at`, `location`, `latitude`, `longitude`, `description`, `text_card` (a Google album's "Add text" block, per the entry's **Album text blocks** option), `filename`, the camera/exposure fields above, and for a video slide the `video_*` stream fields below. The card can display these in captions. |
 | `media_kind` | string | `video` when the current slide is a video (the camera image is then its poster frame), `live_photo` for a Live Photo with motion, otherwise `image` |
 | `video_url` | string \| null | Signed Home Assistant URL that streams the current video or Live Photo motion, for the card's player. `null` for photos. Not saved in history |
 | `video_duration` | number \| null | Length of the current video in seconds, when known |

@@ -24,6 +24,8 @@ rather than failing the whole batch.
 """
 from __future__ import annotations
 
+import bisect
+import html as html_lib
 import json
 import logging
 import math
@@ -61,6 +63,11 @@ _PAGE_SIZE = 300
 _SIZE_SUFFIX_RE = re.compile(r"=[wh]\d+(?:-[a-z0-9]+)*$", re.IGNORECASE)
 
 _VIDEO_DURATION_KEY = 76647426  # presence indicates a video; we skip those
+# Every photo and every "Add text" block in an album carries a sort key under
+# this field; sorting by it gives the album's order.
+_POSITION_KEY = "101428965"
+# An "Add text" block's text.
+_TEXT_KEY = "99218341"
 _LIVEPHOTO_KEY = 146008172
 _LOCATION_HEADER_BYTES = 256 * 1024
 
@@ -87,6 +94,7 @@ async def fetch_album(
         return None, []
 
     items: list[MediaItem] = []
+    cards: dict[str, str] = {}
     seen_urls: set[str] = set()
     seen_keys: set[str] = set()
     page_id: str | None = None
@@ -94,9 +102,10 @@ async def fetch_album(
     while True:
         page_no += 1
         try:
-            page_items, page_id = await _fetch_album_page(
+            page_items, page_id, page_cards = await _fetch_album_page(
                 session, keys, page_id, timeout=timeout
             )
+            cards.update(page_cards)
         except Exception as err:
             _LOGGER.warning(
                 "Album scrape: page %d batchexecute failed (%s); returning %d items so far",
@@ -124,10 +133,62 @@ async def fetch_album(
             break
 
     _LOGGER.info(
-        "Album scraper: batchexecute fetched %d photos in %d page(s)",
-        len(items), page_no,
+        "Album scraper: batchexecute fetched %d photos and %d text blocks in %d page(s)",
+        len(items), len(cards), page_no,
     )
+    _assign_text_cards(items, cards)
     return title, items
+
+
+def _assign_text_cards(items: list[MediaItem], cards: dict[str, str]) -> None:
+    """Give each photo the text blocks on either side of it in the album.
+
+    People add text to a shared album as a heading over the photos that follow
+    it, or as a note under the photos before it; which one a slide shows is an
+    option, so both are kept.
+    """
+    if not cards:
+        return
+    keys = sorted(cards)
+    for item in items:
+        position = item.album_position
+        if position is None:
+            continue
+        index = bisect.bisect_left(keys, position)
+        item.text_card_before = cards[keys[index - 1]] if index > 0 else None
+        if index < len(keys) and keys[index] == position:
+            index += 1
+        item.text_card_after = cards[keys[index]] if index < len(keys) else None
+
+
+def _parse_text_cards(inner: list[Any]) -> dict[str, str]:
+    """Read an album's "Add text" blocks, ``inner[4]``, as {sort key: text}."""
+    section = inner[4] if len(inner) > 4 and isinstance(inner[4], list) else []
+    cards: dict[str, str] = {}
+    for entry in section:
+        if not (isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], dict)):
+            continue
+        fields = entry[1]
+        text = _metadata_value(fields.get(_TEXT_KEY), 0, 1, 0)
+        position = _position_of(fields)
+        if isinstance(text, str) and text.strip() and position is not None:
+            cards[position] = text.strip()
+    return cards
+
+
+def _position_of(fields: dict[str, Any]) -> str | None:
+    value = fields.get(_POSITION_KEY)
+    if isinstance(value, list) and len(value) >= 2 and isinstance(value[1], str) and value[1]:
+        return value[1]
+    return None
+
+
+def _album_position(raw: list[Any]) -> str | None:
+    """A photo's sort key, from the field dict among its elements."""
+    for element in reversed(raw):
+        if isinstance(element, dict) and _POSITION_KEY in element:
+            return _position_of(element)
+    return None
 
 
 async def fetch_metadata_keys(session, share_url: str, *, timeout: float = 15.0):
@@ -314,7 +375,8 @@ def _extract_title(html: str) -> str | None:
     m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
     if not m:
         return None
-    title = m.group(1).strip()
+    # The page escapes the title as HTML ("&amp;" for "&").
+    title = html_lib.unescape(m.group(1)).strip()
     suffix = " - Google Photos"
     if title.endswith(suffix):
         title = title[: -len(suffix)].strip()
@@ -374,7 +436,7 @@ async def _fetch_album_page(
     page_id: str | None,
     *,
     timeout: float,
-) -> tuple[list[MediaItem], str | None]:
+) -> tuple[list[MediaItem], str | None, dict[str, str]]:
     """Call snAcKc once. ``page_id=""`` is treated as ``None`` (initial fetch)."""
     pid = page_id or None
     inner = json.dumps([keys.album_key, pid, None, keys.auth_key])
@@ -398,7 +460,9 @@ async def _fetch_album_page(
     return _parse_batchexecute_album_page(body)
 
 
-def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | None]:
+def _parse_batchexecute_album_page(
+    body: str,
+) -> tuple[list[MediaItem], str | None, dict[str, str]]:
     """Parse a batchexecute response for one snAcKc call.
 
     Format (per line, after the XSSI prefix):
@@ -406,6 +470,7 @@ def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | No
     The inner data shape (per gptk-toolkit):
       data[1] = list of album items
       data[2] = nextPageId (str) or null
+      data[4] = the album's "Add text" blocks (same on every page)
     """
     text = body.lstrip()
     if text.startswith(_XSSI):
@@ -414,11 +479,11 @@ def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | No
 
     line = text.split("\n", 1)[0].strip()
     if not line:
-        return [], None
+        return [], None, {}
     try:
         outer = json.loads(line)
     except json.JSONDecodeError:
-        return [], None
+        return [], None, {}
 
     inner_json: str | None = None
     for entry in outer:
@@ -426,12 +491,14 @@ def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | No
             inner_json = entry[2]
             break
     if not isinstance(inner_json, str):
-        return [], None
+        return [], None, {}
 
     try:
         inner = json.loads(inner_json)
     except json.JSONDecodeError:
-        return [], None
+        return [], None, {}
+    if not isinstance(inner, list):
+        return [], None, {}
 
     raw_items = inner[1] if len(inner) > 1 and isinstance(inner[1], list) else []
     next_page = inner[2] if len(inner) > 2 and isinstance(inner[2], str) else None
@@ -445,7 +512,7 @@ def _parse_batchexecute_album_page(body: str) -> tuple[list[MediaItem], str | No
         item = _parse_album_item(raw)
         if item is not None:
             items.append(item)
-    return items, next_page
+    return items, next_page, _parse_text_cards(inner)
 
 
 def _media_key(raw: Any) -> str | None:
@@ -519,6 +586,7 @@ def _parse_album_item(raw: Any) -> MediaItem | None:
         uploaded_at=uploaded_at,
         byte_size=byte_size,
         source_id=_media_key(raw),
+        album_position=_album_position(raw),
     )
 
 

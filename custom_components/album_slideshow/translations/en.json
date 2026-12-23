@@ -216,7 +216,11 @@
           "google_metadata": "Fetch photo metadata (experimental)",
           "google_location": "Read original photo GPS (opt-in)",
           "reverse_geocode": "Look up GPS place names via OpenStreetMap (opt-in)",
-          "hide_home_country": "Hide the country for places in your home country"
+          "hide_home_country": "Hide the country for places in your home country",
+          "google_text_cards": "Album text blocks"
+        },
+        "data_description": {
+          "google_text_cards": "Text added to a shared album with \"Add text\" can caption the photos around it: the photos after it, when it's used as a heading, or the photos before it, when it's used as a note."
         }
       },
       "init": {
@@ -274,6 +278,15 @@
       "immich_filter_invalid": "The filter must be a valid JSON object. See the README for examples.",
       "invalid_album_url": "That does not look like a Google Photos shared album link.",
       "google_cache_clear_failed": "Could not clear the saved photos from the previous albums. The album list was not changed. Please try again."
+    }
+  },
+  "selector": {
+    "google_text_cards": {
+      "options": {
+        "heading": "Caption the photos after it (heading)",
+        "note": "Caption the photos before it (note)",
+        "off": "Don't show"
+      }
     }
   }
 }

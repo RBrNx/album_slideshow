@@ -84,6 +84,21 @@ Disabling the option stops camera/description enrichment; the separate GPS
 option is independent. A reinstall or update from the Marketplace or HACS
 can replace a locally installed test build.
 
+### Album Text Blocks
+
+Text added to a shared album with Google Photos' **Add text** can caption the
+photos around it. Choose how in **Configure > Photo metadata and privacy >
+Album text blocks**:
+
+| Value | Effect |
+|-------|--------|
+| **Caption the photos after it (heading)** (default) | Each photo shows the nearest block above it, such as a gig's name over that night's photos |
+| **Caption the photos before it (note)** | Each photo shows the nearest block below it |
+| **Don't show** | No album text |
+
+Add **Album text (Google)** (`text_card`) to the card's caption fields to
+show it.
+
 ### Google Location and Privacy
 
 In **Settings > Devices & services > Album Slideshow**, choose the Google
