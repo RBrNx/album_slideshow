@@ -19,6 +19,8 @@ CONF_GOOGLE_METADATA = "google_metadata"
 DEFAULT_GOOGLE_METADATA = True
 CONF_GOOGLE_LOCATION = "google_location"
 DEFAULT_GOOGLE_LOCATION = False
+CONF_GOOGLE_SHOWN_LOCATION = "google_shown_location"
+DEFAULT_GOOGLE_SHOWN_LOCATION = False
 DEFAULT_GOOGLE_REVERSE_GEOCODE = False
 CAMERA_METADATA_FIELDS = (
     "camera_make", "camera_model", "focal_length_mm", "aperture_f_number",

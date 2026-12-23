@@ -30,6 +30,8 @@ from .const import (
     DEFAULT_GOOGLE_METADATA,
     CONF_GOOGLE_LOCATION,
     DEFAULT_GOOGLE_LOCATION,
+    CONF_GOOGLE_SHOWN_LOCATION,
+    DEFAULT_GOOGLE_SHOWN_LOCATION,
     DEFAULT_GOOGLE_REVERSE_GEOCODE,
     CAMERA_METADATA_FIELDS,
     CONF_LOCAL_PATH,
@@ -173,6 +175,10 @@ class MediaItem:
     face_scanned: bool = False
     camera_metadata: dict[str, Any] | None = None
     google_location_scanned: bool = False
+    # The lookup of the location Google shows album viewers has run, and
+    # whether the coordinates came from it rather than the photo's own GPS.
+    google_shown_location_scanned: bool = False
+    google_shown_location: bool = False
     # True when ``location`` came from our OpenStreetMap lookup rather than
     # the provider, so it can be re-formatted from the place cache.
     location_geocoded: bool = False
@@ -1172,12 +1178,16 @@ class AlbumCoordinator(DataUpdateCoordinator):
                 if self.google_metadata_enabled and isinstance(previous.camera_metadata, dict):
                     item.camera_metadata = dict(previous.camera_metadata)
                     item.description = previous.description
-                if self.google_location_enabled and previous.google_location_scanned:
+                if self.google_location_enabled and (
+                    previous.google_location_scanned or previous.google_shown_location_scanned
+                ):
                     item.latitude = previous.latitude
                     item.longitude = previous.longitude
                     item.location = previous.location
                     item.location_geocoded = previous.location_geocoded
-                    item.google_location_scanned = True
+                    item.google_location_scanned = previous.google_location_scanned
+                    item.google_shown_location_scanned = previous.google_shown_location_scanned
+                    item.google_shown_location = previous.google_shown_location
             self._apply_google_location_privacy(items)
             await self._relabel_from_place_cache(items)
             self._schedule_enrichment(data)
@@ -1304,6 +1314,54 @@ class AlbumCoordinator(DataUpdateCoordinator):
         )
 
     @property
+    def google_shown_location_enabled(self) -> bool:
+        options = getattr(getattr(self, "entry", None), "options", None) or {}
+        return self.google_location_enabled and bool(
+            options.get(CONF_GOOGLE_SHOWN_LOCATION, DEFAULT_GOOGLE_SHOWN_LOCATION)
+        )
+
+    def _needs_google_location(self, item: MediaItem) -> bool:
+        if not self.google_location_enabled:
+            return False
+        return not item.google_location_scanned or self._needs_google_shown_location(item)
+
+    def _needs_google_shown_location(self, item: MediaItem) -> bool:
+        return (
+            self.google_shown_location_enabled and bool(item.source_id)
+            and item.latitude is None and not item.google_shown_location_scanned
+        )
+
+    async def _scan_google_photo_gps(self, session, item: MediaItem) -> bool:
+        """Read GPS from the start of a photo's shared original; False if unreadable."""
+        from . import google_scraper
+
+        header = await google_scraper.fetch_photo_location_header(session, item.url)
+        try:
+            metadata = await self.hass.async_add_executor_job(_read_gps_from_header, header)
+        except Exception as err:
+            # A photo that cannot be parsed must not stop the scan for the rest.
+            _LOGGER.debug("Google photo GPS unreadable (%s)", type(err).__name__)
+            return False
+        latitude = metadata.get("latitude")
+        longitude = metadata.get("longitude")
+        if (
+            all(type(value) in (int, float) and math.isfinite(value)
+                for value in (latitude, longitude))
+            and -90 <= latitude <= 90 and -180 <= longitude <= 180
+            and (abs(latitude) > 1e-6 or abs(longitude) > 1e-6)
+        ):
+            item.latitude, item.longitude = latitude, longitude
+            item.google_shown_location = False
+            item.location = None
+            item.location_geocoded = False
+        elif not item.google_shown_location:
+            item.latitude = item.longitude = None
+            item.location = None
+            item.location_geocoded = False
+        item.google_location_scanned = True
+        return True
+
+    @property
     def google_reverse_geocode_enabled(self) -> bool:
         options = getattr(getattr(self, "entry", None), "options", None) or {}
         return self.google_location_enabled and bool(
@@ -1320,7 +1378,18 @@ class AlbumCoordinator(DataUpdateCoordinator):
                 item.location = None
                 item.location_geocoded = False
                 item.google_location_scanned = False
-            elif not self.google_reverse_geocode_enabled:
+                item.google_shown_location_scanned = False
+                item.google_shown_location = False
+                continue
+            if not self.google_shown_location_enabled:
+                if item.google_shown_location:
+                    item.latitude = None
+                    item.longitude = None
+                    item.location = None
+                    item.location_geocoded = False
+                item.google_shown_location_scanned = False
+                item.google_shown_location = False
+            if not self.google_reverse_geocode_enabled:
                 item.location = None
                 item.location_geocoded = False
 
@@ -1401,7 +1470,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
         if self.provider == PROVIDER_GOOGLE_SHARED:
             return (
                 self.google_metadata_enabled and bool(item.source_id) and item.camera_metadata is None
-            ) or (self.google_location_enabled and not item.google_location_scanned)
+            ) or self._needs_google_location(item)
         if not item.exif_scanned:
             return True
         return self.provider == PROVIDER_IMMICH and not item.face_scanned
@@ -1495,6 +1564,8 @@ class AlbumCoordinator(DataUpdateCoordinator):
                         if key in CAMERA_METADATA_FIELDS
                     } if isinstance(raw.get("camera_metadata"), dict) else None,
                     google_location_scanned=bool(raw.get("google_location_scanned", False)),
+                    google_shown_location_scanned=bool(raw.get("google_shown_location_scanned", False)),
+                    google_shown_location=bool(raw.get("google_shown_location", False)),
                     location_geocoded=bool(raw.get("location_geocoded", False)),
                     video_url=raw.get("video_url") if isinstance(raw.get("video_url"), str) else None,
                     duration_ms=raw.get("duration_ms") if isinstance(raw.get("duration_ms"), int) else None,
@@ -1545,6 +1616,8 @@ class AlbumCoordinator(DataUpdateCoordinator):
                     "face_scanned": it.face_scanned,
                     "camera_metadata": it.camera_metadata,
                     "google_location_scanned": it.google_location_scanned,
+                    "google_shown_location_scanned": it.google_shown_location_scanned,
+                    "google_shown_location": it.google_shown_location,
                     "location_geocoded": it.location_geocoded,
                     "video_url": it.video_url,
                     "duration_ms": it.duration_ms,
@@ -2787,7 +2860,7 @@ class AlbumCoordinator(DataUpdateCoordinator):
         for item in data.get("items", []):
             if self.google_metadata_enabled and item.source_id and item.camera_metadata is None:
                 jobs.append((item, False))
-            if self.google_location_enabled and not item.google_location_scanned:
+            if self._needs_google_location(item):
                 jobs.append((item, True))
         if not jobs:
             try:
@@ -2807,43 +2880,42 @@ class AlbumCoordinator(DataUpdateCoordinator):
                 # Metadata keys are per shared album; fetch each album's keys
                 # once, the first time one of its photos needs them.
                 keys_by_album: dict[str | None, Any] = {}
+
+                async def album_keys(item: MediaItem) -> Any:
+                    album = item.source_album_url or self.album_url
+                    keys = keys_by_album.get(album)
+                    if keys is None:
+                        keys = await google_scraper.fetch_metadata_keys(session, album)
+                        keys_by_album[album] = keys
+                    return keys
+
                 for item, location_job in jobs:
                     delay = next_request - loop.time()
                     if delay > 0:
                         await asyncio.sleep(delay)
                     try:
                         if location_job:
-                            header = await google_scraper.fetch_photo_location_header(session, item.url)
-                            try:
-                                metadata = await self.hass.async_add_executor_job(
-                                    _read_gps_from_header, header,
+                            gps_requested = not item.google_location_scanned
+                            gps_readable = True
+                            if gps_requested:
+                                gps_readable = await self._scan_google_photo_gps(session, item)
+                            if self._needs_google_shown_location(item):
+                                if gps_requested:
+                                    await asyncio.sleep(_GOOGLE_METADATA_INTERVAL)
+                                coordinates = await google_scraper.fetch_photo_shown_location(
+                                    session, await album_keys(item), item.source_id,
                                 )
-                            except Exception as err:
-                                # A photo that cannot be parsed must not stop the scan for the rest.
-                                _LOGGER.debug("Google photo GPS unreadable (%s)", type(err).__name__)
+                                if coordinates is not None:
+                                    item.latitude, item.longitude = coordinates
+                                    item.location = None
+                                    item.location_geocoded = False
+                                    item.google_shown_location = True
+                                item.google_shown_location_scanned = True
+                            elif not gps_readable:
                                 continue
-                            latitude = metadata.get("latitude")
-                            longitude = metadata.get("longitude")
-                            if (
-                                all(type(value) in (int, float) and math.isfinite(value)
-                                    for value in (latitude, longitude))
-                                and -90 <= latitude <= 90 and -180 <= longitude <= 180
-                                and (abs(latitude) > 1e-6 or abs(longitude) > 1e-6)
-                            ):
-                                item.latitude, item.longitude = latitude, longitude
-                            else:
-                                item.latitude = item.longitude = None
-                            item.location = None
-                            item.location_geocoded = False
-                            item.google_location_scanned = True
                         else:
-                            album = item.source_album_url or self.album_url
-                            keys = keys_by_album.get(album)
-                            if keys is None:
-                                keys = await google_scraper.fetch_metadata_keys(session, album)
-                                keys_by_album[album] = keys
                             metadata = await google_scraper.fetch_photo_metadata(
-                                session, keys, item.source_id,
+                                session, await album_keys(item), item.source_id,
                             )
                             item.description = metadata.pop("description", None)
                             item.camera_metadata = metadata

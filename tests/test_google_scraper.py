@@ -537,6 +537,65 @@ def test_google_bad_metadata_is_retryable(body):
         asyncio.run(gs.fetch_photo_metadata(session, gs._AlbumKeys("album", "key"), "photo-key"))
 
 
+def _shown_location_detail(location, media_key="photo-key"):
+    # Trimmed from a live response: the photo's key first, its location at index 9.
+    return [[media_key, None, None, None, None, None, None, None, None, location]]
+
+
+def test_google_shown_location_reads_camera_coordinates():
+    detail = _shown_location_detail([[454838000, 91875000], True, None, 2])
+    assert gs.parse_shown_location(detail) == (45.4838, 9.1875)
+
+
+@pytest.mark.parametrize("location", [
+    None,
+    [[454838000, 91875000], False, None, 2],
+    [[0, 0], True, None, 2],
+    [[454838000], True, None, 2],
+    [[45.48, 9.18], True, None, 2],
+    [[True, 91875000], True, None, 2],
+    [[954838000, 91875000], True, None, 2],
+    "Milan",
+])
+def test_google_shown_location_ignores_estimates_and_invalid_values(location):
+    assert gs.parse_shown_location(_shown_location_detail(location)) is None
+
+
+def test_google_shown_location_request_is_read_only_and_uses_share_keys():
+    detail = _shown_location_detail([[-285652939, 1484074774], True, None, 2])
+    response = _MetadataResponse(")]}'\n\n" + json.dumps([
+        ["wrb.fr", "fDcn4b", json.dumps(detail)],
+    ]))
+    requests = []
+
+    def post(url, **kwargs):
+        requests.append((url, kwargs))
+        return response
+
+    result = asyncio.run(gs.fetch_photo_shown_location(
+        SimpleNamespace(post=post), gs._AlbumKeys("album-key", "share-key"), "photo-key",
+    ))
+
+    assert result == (-28.5652939, 148.4074774)
+    url, request = requests[0]
+    assert url.endswith("/PhotosUi/data/batchexecute")
+    assert request["params"] == {"rpcids": "fDcn4b", "source-path": "/share/album-key/photo/photo-key"}
+    assert not {"Cookie", "Authorization"}.intersection(request["headers"])
+    encoded = json.loads(parse_qs(request["data"])["f.req"][0])
+    assert json.loads(encoded[0][0][1]) == ["photo-key", None, "share-key", None, None, [2]]
+    assert request["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("body", [
+    "", "not JSON",
+    json.dumps([["wrb.fr", "fDcn4b", json.dumps(_shown_location_detail(None, "other-photo"))]]),
+])
+def test_google_bad_shown_location_is_retryable(body):
+    session = SimpleNamespace(post=lambda *args, **kwargs: _MetadataResponse(body))
+    with pytest.raises(ValueError):
+        asyncio.run(gs.fetch_photo_shown_location(session, gs._AlbumKeys("album", "key"), "photo-key"))
+
+
 def test_google_metadata_response_is_size_limited():
     with pytest.raises(ValueError, match="size limit"):
         asyncio.run(gs._read_metadata_body(_MetadataResponse("x" * 1025), 1024))

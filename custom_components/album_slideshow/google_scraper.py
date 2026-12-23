@@ -219,6 +219,70 @@ async def fetch_photo_metadata(
     raise ValueError("Google photo metadata response unavailable")
 
 
+async def fetch_photo_shown_location(
+    session, keys: _AlbumKeys, media_key: str, *, timeout: float = 15.0,
+) -> tuple[float, float] | None:
+    """Read the location Google shows anyone viewing the photo in the shared album.
+
+    Google can leave GPS out of a shared original while still showing album
+    viewers where the photo was taken, sometimes rounded. This asks the same
+    public endpoint the photo page uses, without a Google login.
+    """
+    payload = [media_key, None, keys.auth_key, None, None, [2]]
+    envelope = json.dumps([[["fDcn4b", json.dumps(payload), None, "1"]]])
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        "Origin": "https://photos.google.com",
+        "Referer": f"https://photos.google.com/share/{keys.album_key}?key={keys.auth_key}",
+    }
+    async with session.post(
+        "https://photos.google.com/_/PhotosUi/data/batchexecute",
+        params={"rpcids": "fDcn4b", "source-path": f"/share/{keys.album_key}/photo/{media_key}"},
+        headers=headers, data=f"f.req={quote(envelope)}", timeout=timeout,
+        allow_redirects=False,
+    ) as response:
+        body = await _read_metadata_body(response, 1024 * 1024)
+    for line in body.splitlines():
+        try:
+            entries = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if (
+                isinstance(entry, list) and len(entry) >= 3
+                and entry[:2] == ["wrb.fr", "fDcn4b"] and isinstance(entry[2], str)
+            ):
+                detail = json.loads(entry[2])
+                if _metadata_value(detail, 0, 0) != media_key:
+                    raise ValueError("Google photo location identity mismatch")
+                return parse_shown_location(detail)
+    raise ValueError("Google photo location response unavailable")
+
+
+def parse_shown_location(detail: Any) -> tuple[float, float] | None:
+    """Return (latitude, longitude) from a photo location response, if it has one.
+
+    The location is ``[[latitude * 1e7, longitude * 1e7], from_camera, ...]``.
+    Only locations Google marks as from the camera are used; its estimates
+    are left out.
+    """
+    location = _metadata_value(detail, 0, 9)
+    coordinates = _metadata_value(location, 0)
+    if _metadata_value(location, 1) is not True or not isinstance(coordinates, list):
+        return None
+    if len(coordinates) != 2 or not all(type(value) is int for value in coordinates):
+        return None
+    latitude, longitude = coordinates[0] / 1e7, coordinates[1] / 1e7
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return None
+    if coordinates == [0, 0]:
+        return None
+    return latitude, longitude
+
+
 async def _read_metadata_body(response, limit: int) -> str:
     response.raise_for_status()
     if response.status != 200:
