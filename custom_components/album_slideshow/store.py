@@ -61,6 +61,20 @@ def _valid_position(data) -> dict | None:
     return {"photo_ids": photo_ids, "shown_at": float(shown_at)}
 
 
+def _valid_cycle(data) -> dict | None:
+    """Return the saved progress through a random-order cycle, or None."""
+    cycle = data.get("cycle") if isinstance(data, dict) else None
+    if not isinstance(cycle, dict):
+        return None
+    shown, held = cycle.get("shown"), cycle.get("held", [])
+    if not all(
+        isinstance(tokens, list) and all(isinstance(token, str) and token for token in tokens)
+        for tokens in (shown, held)
+    ):
+        return None
+    return {"shown": shown, "held": held}
+
+
 async def async_remove_saved_data(hass, entry_id: str) -> None:
     """Delete an album's hidden photos and saved slide position."""
     for name in ("hidden", "position"):
@@ -108,6 +122,8 @@ class SlideshowStore:
 
     # The slide that was up before a restart and when it went up.
     resume_point: dict | None = field(default=None, init=False)
+    # The photos already shown in the random-order cycle that was running.
+    resume_cycle: dict | None = field(default=None, init=False)
     # Set once Home Assistant has restored these settings at startup.
     settings_restored: asyncio.Event | None = field(default=None, init=False, repr=False)
 
@@ -128,13 +144,21 @@ class SlideshowStore:
             _LOGGER.debug("Album Slideshow: could not read the saved slide: %s", err)
             data = None
         self.resume_point = _valid_position(data)
+        self.resume_cycle = _valid_cycle(data)
 
-    def save_position(self, photo_ids: list[str | None], shown_at: float) -> None:
-        """Remember the slide on screen; photos without an ID can't be resumed."""
+    def save_position(
+        self, photo_ids: list[str | None], shown_at: float, cycle: dict | None = None,
+    ) -> None:
+        """Remember the slide on screen, and the random-order cycle's progress.
+
+        Photos without an ID can't be resumed.
+        """
         if self._position_storage is None:
             return
         ids = [photo_id for photo_id in photo_ids if photo_id] if photo_ids and photo_ids[0] else []
         data = {"photo_ids": ids, "shown_at": shown_at} if ids else {}
+        if cycle is not None:
+            data["cycle"] = cycle
         self._position_data = data
         self._position_storage.async_delay_save(lambda: data, _POSITION_SAVE_DELAY)
 

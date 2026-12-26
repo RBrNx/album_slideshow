@@ -52,7 +52,7 @@ newly selected primary photos:
 
 - **0:** a once-through random shuffle: every photo is shown once per cycle,
 	and a photo waits at least half the album before it comes back. Photos added
-	or removed during a cycle don't restart it.
+	or removed during a cycle don't restart it, and neither does restarting Home Assistant.
 - **Positive:** favors newer photos; **negative:** favors older photos.
 - **100 / -100:** relative weights range from 1 to 10 across the eligible
 	playlist's oldest-to-newest capture dates. Intermediate values reduce the
@@ -120,6 +120,7 @@ When transparency is used, the integration outputs PNG to preserve alpha.
 - A configurable navigation buffer retains previous frames and pre-renders upcoming frames (even in random order)
 - Pause state survives Home Assistant restarts
 - After a restart, the slideshow picks up on the slide it was showing, with the time that slide had left. If that photo is gone, random order starts on a random photo
+- Random order also carries on the cycle it was in: photos already shown this cycle stay shown, so a restart never brings them back early
 - For a new photo at a set time each day, turn on **Pause slideshow** and add an automation that presses **Next slide** (or calls `album_slideshow.next_slide`) at that time
 
 ### Pause When Not Viewed

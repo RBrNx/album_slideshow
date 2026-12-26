@@ -4,6 +4,7 @@ import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
+import hashlib
 import itertools
 import logging
 import math
@@ -262,6 +263,12 @@ def _has_motion(item: Any) -> bool:
 def _photo_key(item: Any) -> str:
     """A photo's identity for the shuffle; some providers renew links on refresh."""
     return getattr(item, "photo_id", None) or item.url
+
+
+def _cycle_token(key: str) -> str:
+    """A short stand-in for a photo key in the saved cycle; a 16,000-photo cycle
+    stays a few hundred kilobytes, and a collision only counts one photo as shown."""
+    return hashlib.blake2b(key.encode(), digest_size=8).hexdigest()
 
 
 def _item_faces(item: MediaItem | None) -> tuple[ip.FaceBox, ...] | None:
@@ -1503,8 +1510,41 @@ class AlbumSlideshowCamera(Camera):
                     "partner": positions.get(rest[0]) if rest else None,
                     "shown_at": saved["shown_at"],
                 }
-                return replace(cursor, index=positions[first]), False, resume
-        return cursor, self.store.order_mode == ORDER_RANDOM, None
+                return replace(self._restored_cycle(cursor, items), index=positions[first]), False, resume
+        return self._restored_cycle(cursor, items), self.store.order_mode == ORDER_RANDOM, None
+
+    def _restored_cycle(self, cursor: _NavigationCursor, items: list[MediaItem]) -> _NavigationCursor:
+        """Carry on the random-order cycle that was running before a restart.
+
+        The photos it had shown stay shown, in the order they were shown, and
+        the ones it held back for the end stay at the end; the rest are
+        shuffled afresh.
+        """
+        saved = getattr(self.store, "resume_cycle", None)
+        if not saved or self.store.order_mode != ORDER_RANDOM or getattr(
+            self.store, "shuffle_age_bias", DEFAULT_SHUFFLE_AGE_BIAS
+        ):
+            return cursor
+        ids = tuple(_photo_key(item) for item in items)
+        where: dict[str, int] = {}
+        for index, key in enumerate(ids):
+            where.setdefault(_cycle_token(key), index)
+        shown: dict[int, None] = {}
+        for token in saved["shown"]:
+            if token in where:
+                shown.setdefault(where[token])
+        held_tokens = set(saved["held"])
+        rest = [index for index in range(len(ids)) if index not in shown and _cycle_token(ids[index]) not in held_tokens]
+        held = [index for index in range(len(ids)) if index not in shown and _cycle_token(ids[index]) in held_tokens]
+        self._rng.shuffle(rest)
+        self._rng.shuffle(held)
+        return replace(
+            cursor,
+            random_order=(*shown, *rest, *held),
+            random_pos=len(shown),
+            cycle_ids=ids,
+            cycle_held=len(held),
+        )
 
     async def _wait_or_interrupt(self, timeout: float) -> bool:
         """Wait for configuration/navigation or for the slide timer to expire."""
@@ -1701,7 +1741,18 @@ class AlbumSlideshowCamera(Camera):
     def _save_position(self) -> None:
         save = getattr(self.store, "save_position", None)
         if save is not None and self._current_frame is not None:
-            save(self._current_frame.meta.get("photo_ids") or [], self._shown_at)
+            save(self._current_frame.meta.get("photo_ids") or [], self._shown_at, self._cycle_progress())
+
+    def _cycle_progress(self) -> dict | None:
+        """The random-order cycle's shown and held-back photos, to save."""
+        if not self._random_cycle_active():
+            return None
+        ids, order, pos = self._cycle_ids, self._random_order, self._random_pos
+        held_from = max(pos, len(order) - self._cycle_held)
+        return {
+            "shown": [_cycle_token(ids[index]) for index in order[:pos]],
+            "held": [_cycle_token(ids[index]) for index in order[held_from:]],
+        }
 
     @property
     def _compose_semaphore(self) -> asyncio.Semaphore:
