@@ -2074,10 +2074,12 @@ class AlbumSlideshowCamera(Camera):
         there. The chosen partner is then counted as shown (see
         ``_mark_partner_shown``).
 
-        With Pair partner set to Same day, other years, a photo taken on
-        the same calendar day in another year is tried first, widening up to
-        ``_SAME_DAY_MAX_DAYS`` either side (see ``_same_day_candidates``);
-        when none qualifies the search above runs unchanged.
+        With Pair partner set to Same day, other years, an unshown photo
+        taken on the same calendar day in another year is tried first,
+        widening up to ``_SAME_DAY_MAX_DAYS`` either side (see
+        ``_same_day_candidates``). Next comes any unshown photo of the album,
+        drawn at random, then a same-day photo that was already shown, and
+        only then the searches above for a shown partner.
 
         The result depends only on the ordering state that the navigation
         buffer's cursor snapshots capture, and the cursor is captured after
@@ -2112,10 +2114,13 @@ class AlbumSlideshowCamera(Camera):
             found = await self._scan_for_partner(
                 items, (self._preferred_partner,), is_portrait_canvas, width, height, 1, tried=tried,
             )
-        if found is None and getattr(self.store, "pair_partner", DEFAULT_PAIR_PARTNER) == PAIR_PARTNER_SAME_DAY:
+        same_day = getattr(self.store, "pair_partner", DEFAULT_PAIR_PARTNER) == PAIR_PARTNER_SAME_DAY
+        same_day_shown: list[int] = []
+        if found is None and same_day:
+            same_day_unshown, same_day_shown = self._same_day_candidates(items)
             found = await self._scan_for_partner(
                 items,
-                self._same_day_candidates(items),
+                same_day_unshown,
                 is_portrait_canvas,
                 width,
                 height,
@@ -2127,16 +2132,37 @@ class AlbumSlideshowCamera(Camera):
         shown = self._shown_this_cycle(items)
         if found is None and shown is not None:
             whole_cycle = self._random_cycle_active()
+            if same_day:
+                # Any unshown photo of the album, drawn at random, rather than
+                # the ones beside this photo, which are mostly the same day.
+                anywhere = shuffled
+                if anywhere is None:
+                    anywhere = [idx for idx in range(n) if idx != self._index]
+                    self._rng.shuffle(anywhere)
+                unshown_candidates = anywhere
+            else:
+                unshown_candidates = candidates(_PAIR_UNSHOWN_SCAN if whole_cycle else limit)
             found = await self._scan_for_partner(
                 items,
-                candidates(_PAIR_UNSHOWN_SCAN if whole_cycle else limit),
+                unshown_candidates,
                 is_portrait_canvas,
                 width,
                 height,
                 limit,
                 tried=tried,
                 skip=shown,
-                downloads_only=whole_cycle,
+                downloads_only=whole_cycle or same_day,
+            )
+        if found is None and same_day_shown:
+            found = await self._scan_for_partner(
+                items,
+                same_day_shown,
+                is_portrait_canvas,
+                width,
+                height,
+                limit,
+                tried=tried,
+                downloads_only=True,
             )
         if found is None and whole_cycle:
             found = await self._scan_for_partner(
@@ -2160,25 +2186,28 @@ class AlbumSlideshowCamera(Camera):
         self._mark_partner_shown(index, items)
         return img, items[index]
 
-    def _same_day_candidates(self, items: list[MediaItem]) -> list[int]:
-        """Partner indices for Same day, other years, nearest day first.
+    def _same_day_candidates(self, items: list[MediaItem]) -> tuple[list[int], list[int]]:
+        """Partner indices for Same day, other years: (not yet shown, shown).
 
-        Each day's distance lists the photos not yet shown, shuffled, before
-        the ones already shown, shown longest ago first. A photo counts only
-        when it was taken about a year or more apart, so the days around the
-        current photo never count, even across New Year. Empty when the
-        current photo has no date.
+        The photos not yet shown come nearest day first, each day shuffled.
+        The shown ones are kept apart so that any unshown photo, even from
+        another time of year, is tried before a photo is repeated; they come
+        nearest day first, each day shown longest ago first. A photo counts
+        only when it was taken about a year or more apart, so the days around
+        the current photo never count, even across New Year. Both are empty
+        when the current photo has no date.
         """
         here = _local_day(
             getattr(items[self._index], "captured_at", None), dt_util.DEFAULT_TIME_ZONE,
         )
         if here is None:
-            return []
+            return [], []
         today, day = here
         index = self._same_day_index(items)
         shown = self._shown_this_cycle(items)
         age: dict[int, int] | None = None
-        candidates: list[int] = []
+        unshown_candidates: list[int] = []
+        shown_candidates: list[int] = []
         for distance in range(_SAME_DAY_MAX_DAYS + 1):
             tier = [
                 position
@@ -2193,9 +2222,9 @@ class AlbumSlideshowCamera(Camera):
                     age = self._shown_age(items)
                 seen.sort(key=lambda position: age.get(position, len(items)))
             self._rng.shuffle(fresh)
-            candidates.extend(fresh)
-            candidates.extend(seen)
-        return candidates
+            unshown_candidates.extend(fresh)
+            shown_candidates.extend(seen)
+        return unshown_candidates, shown_candidates
 
     def _shown_age(self, items: list[MediaItem]) -> dict[int, int]:
         """Rank of each shown photo by when it was shown, longest ago = 0."""

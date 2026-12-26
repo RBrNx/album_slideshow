@@ -398,6 +398,39 @@ def test_random_order_prefers_a_same_day_photo_not_yet_shown_this_cycle():
 
 
 def test_random_order_reuses_the_same_day_photo_shown_longest_ago():
-    items = _album(30, TODAY, {1: None, 10: _ms(2019, 7, 14), 20: _ms(2018, 7, 14)})
+    # Every other photo is landscape, so no unshown photo can be a partner.
+    items = _album(30, TODAY, {10: _ms(2019, 7, 14), 20: _ms(2018, 7, 14)})
     assert _partner(_random_cam(items, [20, 10]), items) == "item-20"
     assert _partner(_random_cam(items, [10, 20]), items) == "item-10"
+
+
+def test_random_order_prefers_any_unshown_photo_to_repeating_a_same_day_one():
+    items = _album(30, TODAY, {10: _ms(2019, 7, 14), 25: _ms(2016, 2, 3)})
+    for seed in range(10):
+        cam = _random_cam(items, [10])
+        cam._rng = random.Random(seed)
+        assert _partner(cam, items) == "item-25"
+
+
+def test_random_order_draws_an_unshown_partner_at_random_not_the_next_photo():
+    # Without a same-day match, the photos beside this one (mostly the same
+    # day) are no likelier than any other.
+    items = _album(40, TODAY, {i: _ms(2016, 2, i % 28 + 1) for i in range(1, 40, 2)})
+    picks = set()
+    for seed in range(20):
+        cam = _random_cam(items, [])
+        cam._rng = random.Random(seed)
+        picks.add(_partner(cam, items))
+    assert len(picks) > 3
+
+
+def test_random_order_replays_the_same_unshown_partner():
+    items = _album(40, TODAY, {i: _ms(2016, 2, i % 28 + 1) for i in range(1, 40, 2)})
+
+    def pick(seed):
+        cam = _random_cam(items, [])
+        cam._rng = random.Random(seed)
+        return _partner(cam, items)
+
+    for seed in range(5):
+        assert pick(seed) == pick(seed)
