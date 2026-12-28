@@ -73,7 +73,8 @@ class _ExpiredLink(Exception):
 # (no metadata available) are expensive.
 _PAIR_SEARCH_LIMIT = 12
 _SKIP_SEARCH_LIMIT = 30
-# Random order looks this far for a partner not yet shown this cycle.
+# Random order looks this far for a partner not yet shown this cycle; Same day,
+# other years looks through the whole album.
 _PAIR_UNSHOWN_SCAN = 2000
 # Second photos of pairs that an ordered slideshow still has to step over.
 _PAIRED_MEMORY = 64
@@ -124,7 +125,7 @@ _RENDER_SETTINGS = (
 _next_frame_serial = itertools.count(1).__next__
 
 # Same day, other years pairing looks this many days either side of the
-# photo's calendar day before falling back to the default search.
+# photo's calendar day.
 _SAME_DAY_MAX_DAYS = 7
 _DAYS_IN_RING = 365
 
@@ -2077,9 +2078,12 @@ class AlbumSlideshowCamera(Camera):
         With Pair partner set to Same day, other years, an unshown photo
         taken on the same calendar day in another year is tried first,
         widening up to ``_SAME_DAY_MAX_DAYS`` either side (see
-        ``_same_day_candidates``). Next comes any unshown photo of the album,
-        drawn at random, then a same-day photo that was already shown, and
-        only then the searches above for a shown partner.
+        ``_same_day_candidates``). Next comes the search above for an unshown
+        partner, which covers the whole album in random draw order while a
+        shuffle cycle is active. Then comes a same-day photo that was already
+        shown, and only then the searches above for a shown partner. With a
+        shuffle age bias nothing counts as shown, so a same-day photo can
+        repeat.
 
         The result depends only on the ordering state that the navigation
         buffer's cursor snapshots capture, and the cursor is captured after
@@ -2108,6 +2112,21 @@ class AlbumSlideshowCamera(Camera):
                 return shuffled[:span]
             return ((self._index + offset) % n for offset in range(1, min(n, span + 1)))
 
+        def unshown_candidates():
+            if not whole_cycle:
+                # Ordered modes step over a partner only while it is among the
+                # last ``_PAIRED_MEMORY``, so the default search's nearby
+                # photos repeat less than a draw from the whole album.
+                return candidates(limit)
+            if not same_day:
+                return candidates(_PAIR_UNSHOWN_SCAN)
+            if shuffled is not None:
+                return shuffled
+            # The photos beside this one are mostly from the same day.
+            anywhere = [idx for idx in range(n) if idx != self._index]
+            self._rng.shuffle(anywhere)
+            return anywhere
+
         tried: set[int] = set()
         found = None
         if self._preferred_partner is not None:
@@ -2132,26 +2151,16 @@ class AlbumSlideshowCamera(Camera):
         shown = self._shown_this_cycle(items)
         if found is None and shown is not None:
             whole_cycle = self._random_cycle_active()
-            if same_day:
-                # Any unshown photo of the album, drawn at random, rather than
-                # the ones beside this photo, which are mostly the same day.
-                anywhere = shuffled
-                if anywhere is None:
-                    anywhere = [idx for idx in range(n) if idx != self._index]
-                    self._rng.shuffle(anywhere)
-                unshown_candidates = anywhere
-            else:
-                unshown_candidates = candidates(_PAIR_UNSHOWN_SCAN if whole_cycle else limit)
             found = await self._scan_for_partner(
                 items,
-                unshown_candidates,
+                unshown_candidates(),
                 is_portrait_canvas,
                 width,
                 height,
                 limit,
                 tried=tried,
                 skip=shown,
-                downloads_only=whole_cycle or same_day,
+                downloads_only=whole_cycle,
             )
         if found is None and same_day_shown:
             found = await self._scan_for_partner(
@@ -2190,12 +2199,12 @@ class AlbumSlideshowCamera(Camera):
         """Partner indices for Same day, other years: (not yet shown, shown).
 
         The photos not yet shown come nearest day first, each day shuffled.
-        The shown ones are kept apart so that any unshown photo, even from
-        another time of year, is tried before a photo is repeated; they come
-        nearest day first, each day shown longest ago first. A photo counts
-        only when it was taken about a year or more apart, so the days around
-        the current photo never count, even across New Year. Both are empty
-        when the current photo has no date.
+        The shown ones are kept apart so that unshown photos from another time
+        of year can be tried before a photo is repeated; they come shown
+        longest ago first, whichever their day, so repeats spread over the
+        whole window. A photo counts only when it was taken about a year or
+        more apart, so the days around the current photo never count, even
+        across New Year. Both are empty when the current photo has no date.
         """
         here = _local_day(
             getattr(items[self._index], "captured_at", None), dt_util.DEFAULT_TIME_ZONE,
@@ -2205,7 +2214,6 @@ class AlbumSlideshowCamera(Camera):
         today, day = here
         index = self._same_day_index(items)
         shown = self._shown_this_cycle(items)
-        age: dict[int, int] | None = None
         unshown_candidates: list[int] = []
         shown_candidates: list[int] = []
         for distance in range(_SAME_DAY_MAX_DAYS + 1):
@@ -2216,14 +2224,12 @@ class AlbumSlideshowCamera(Camera):
                 if abs(taken - today) > _SAME_DAY_MAX_DAYS and position != self._index
             ]
             fresh = [position for position in tier if shown is None or not shown(position)]
-            seen = [position for position in tier if shown is not None and shown(position)]
-            if seen:
-                if age is None:
-                    age = self._shown_age(items)
-                seen.sort(key=lambda position: age.get(position, len(items)))
             self._rng.shuffle(fresh)
             unshown_candidates.extend(fresh)
-            shown_candidates.extend(seen)
+            shown_candidates.extend(position for position in tier if shown is not None and shown(position))
+        if shown_candidates:
+            age = self._shown_age(items)
+            shown_candidates.sort(key=lambda position: age.get(position, len(items)))
         return unshown_candidates, shown_candidates
 
     def _shown_age(self, items: list[MediaItem]) -> dict[int, int]:
