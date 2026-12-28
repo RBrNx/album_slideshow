@@ -36,6 +36,7 @@ The following entities allow you to adjust slideshow behavior without restarting
 | Text | Pair divider color | #FFFFFF | Hex, named colors, transparent | Divider color between paired images |
 | Switch | Pause slideshow | off | on / off | Hold the current frame; advances pause until turned off |
 | Switch | Pause when not viewed | off | on / off | Hold the slideshow while no dashboard card or camera view is showing it; see [Pause and navigation](#pause-and-navigation) |
+| Switch | Continue shuffle after restart | on | on / off | Used only in Random order with Shuffle age bias at 0. On, a restart carries on with the photos not yet shown; off, it starts a new shuffle. See [Pause and navigation](#pause-and-navigation) |
 | Switch | Crop debug overlay | off | on / off | Show detected face boxes, preferred padding, and the original photo center; see [crop diagnostics](provider-setup.md#crop-debug-overlay) |
 
 ## Custom Lookback and Age Bias
@@ -52,7 +53,8 @@ newly selected primary photos:
 
 - **0:** a once-through random shuffle: every photo is shown once per cycle,
 	and a photo waits at least half the album before it comes back. Photos added
-	or removed during a cycle don't restart it, and neither does restarting Home Assistant.
+	or removed during a cycle don't restart it. Neither does restarting Home Assistant,
+	unless **Continue shuffle after restart** is off.
 - **Positive:** favors newer photos; **negative:** favors older photos.
 - **100 / -100:** relative weights range from 1 to 10 across the eligible
 	playlist's oldest-to-newest capture dates. Intermediate values reduce the
@@ -120,7 +122,7 @@ When transparency is used, the integration outputs PNG to preserve alpha.
 - A configurable navigation buffer retains previous frames and pre-renders upcoming frames (even in random order)
 - Pause state survives Home Assistant restarts
 - After a restart, the slideshow picks up on the slide it was showing, with the time that slide had left. If that photo is gone, random order starts on a random photo
-- Random order also carries on the cycle it was in: photos already shown this cycle stay shown, so a restart never brings them back early
+- Random order also carries on the cycle it was in, so photos already shown don't come back early. Progress is saved at shutdown and every 15 minutes while slides change, so after a crash or power cut photos from up to the last 15 minutes can come up again. Turn off **Continue shuffle after restart** to start a new shuffle instead
 - For a new photo at a set time each day, turn on **Pause slideshow** and add an automation that presses **Next slide** (or calls `album_slideshow.next_slide`) at that time
 
 ### Pause When Not Viewed

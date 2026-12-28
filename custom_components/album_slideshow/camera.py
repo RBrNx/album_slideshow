@@ -11,7 +11,7 @@ import math
 import random
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable, Sequence
 
 import async_timeout
 from aiohttp import ClientResponseError
@@ -30,6 +30,7 @@ from .const import (
     DATE_FILTER_OFF,
     DEFAULT_CUSTOM_LOOKBACK_DAYS,
     DEFAULT_SHUFFLE_AGE_BIAS,
+    DEFAULT_RESUME_SHUFFLE,
     DEFAULT_MISSING_DATE_MODE,
     DEFAULT_PAIR_PARTNER,
     DEFAULT_BLUR_BRIGHTNESS,
@@ -376,6 +377,8 @@ class AlbumSlideshowCamera(Camera):
     _cycle_ids: tuple[str, ...] = ()
     # How many photos at the end of the cycle were held back from the last one.
     _cycle_held: int = 0
+    # Cursor of the furthest slide shown; Previous doesn't move it back.
+    _progress_cursor: _NavigationCursor | None = None
     # Wall-clock time the current slide went up.
     _shown_at: float = 0.0
     # When the slide resumed after a restart went up, so it keeps the time it had left.
@@ -909,6 +912,7 @@ class AlbumSlideshowCamera(Camera):
         self._paired_urls = ()
         self._cycle_ids = ()
         self._cycle_held = 0
+        self._progress_cursor = None
         items = self._effective_items()
         positions = {item.photo_id: index for index, item in enumerate(items) if item.photo_id}
         reusable = []
@@ -1186,6 +1190,8 @@ class AlbumSlideshowCamera(Camera):
             self._video_url = video.sign_video_path(
                 self.hass, video.video_path(self.entry.entry_id, self._last_video["photo_id"])
             )
+        if frame.serial not in self._frame_serials.values():
+            self._progress_cursor = frame.cursor
         self._frame_id += 1
         self._frame_serials[self._frame_id] = frame.serial
         while len(self._frame_serials) > _FRAME_ID_MEMORY:
@@ -1514,37 +1520,22 @@ class AlbumSlideshowCamera(Camera):
         return self._restored_cycle(cursor, items), self.store.order_mode == ORDER_RANDOM, None
 
     def _restored_cycle(self, cursor: _NavigationCursor, items: list[MediaItem]) -> _NavigationCursor:
-        """Carry on the random-order cycle that was running before a restart.
-
-        The photos it had shown stay shown, in the order they were shown, and
-        the ones it held back for the end stay at the end; the rest are
-        shuffled afresh.
-        """
+        """Carry on the random-order cycle that was running before a restart."""
         saved = getattr(self.store, "resume_cycle", None)
-        if not saved or self.store.order_mode != ORDER_RANDOM or getattr(
+        if not saved or not self._resumes_shuffle() or self.store.order_mode != ORDER_RANDOM or getattr(
             self.store, "shuffle_age_bias", DEFAULT_SHUFFLE_AGE_BIAS
         ):
             return cursor
         ids = tuple(_photo_key(item) for item in items)
-        where: dict[str, int] = {}
-        for index, key in enumerate(ids):
-            where.setdefault(_cycle_token(key), index)
-        shown: dict[int, None] = {}
-        for token in saved["shown"]:
-            if token in where:
-                shown.setdefault(where[token])
-        held_tokens = set(saved["held"])
-        rest = [index for index in range(len(ids)) if index not in shown and _cycle_token(ids[index]) not in held_tokens]
-        held = [index for index in range(len(ids)) if index not in shown and _cycle_token(ids[index]) in held_tokens]
-        self._rng.shuffle(rest)
-        self._rng.shuffle(held)
-        return replace(
-            cursor,
-            random_order=(*shown, *rest, *held),
-            random_pos=len(shown),
-            cycle_ids=ids,
-            cycle_held=len(held),
+        order, pos, held = self._continued_order(
+            [_cycle_token(key) for key in ids], saved["shown"], set(saved["held"]),
         )
+        return replace(
+            cursor, random_order=tuple(order), random_pos=pos, cycle_ids=ids, cycle_held=held,
+        )
+
+    def _resumes_shuffle(self) -> bool:
+        return bool(getattr(self.store, "resume_shuffle", DEFAULT_RESUME_SHUFFLE))
 
     async def _wait_or_interrupt(self, timeout: float) -> bool:
         """Wait for configuration/navigation or for the slide timer to expire."""
@@ -1743,16 +1734,24 @@ class AlbumSlideshowCamera(Camera):
         if save is not None and self._current_frame is not None:
             save(self._current_frame.meta.get("photo_ids") or [], self._shown_at, self._cycle_progress())
 
-    def _cycle_progress(self) -> dict | None:
-        """The random-order cycle's shown and held-back photos, to save."""
-        if not self._random_cycle_active():
+    def _cycle_progress(self) -> Callable[[], dict] | None:
+        """A function listing the cycle's shown and held-back photos, to save.
+
+        Hashing a large album is left until the file is written.
+        """
+        cursor = self._progress_cursor
+        if cursor is None or not self._random_cycle_active() or not cursor.cycle_ids or not self._resumes_shuffle():
             return None
-        ids, order, pos = self._cycle_ids, self._random_order, self._random_pos
-        held_from = max(pos, len(order) - self._cycle_held)
-        return {
-            "shown": [_cycle_token(ids[index]) for index in order[:pos]],
-            "held": [_cycle_token(ids[index]) for index in order[held_from:]],
-        }
+
+        def progress() -> dict:
+            ids, order, pos = cursor.cycle_ids, cursor.random_order, cursor.random_pos
+            held_from = max(pos, len(order) - cursor.cycle_held)
+            return {
+                "shown": [_cycle_token(ids[index]) for index in order[:pos]],
+                "held": [_cycle_token(ids[index]) for index in order[held_from:]],
+            }
+
+        return progress
 
     @property
     def _compose_semaphore(self) -> asyncio.Semaphore:
@@ -2382,24 +2381,29 @@ class AlbumSlideshowCamera(Camera):
     def _carry_cycle_over(self, ids: tuple[str, ...]) -> None:
         """Map an unfinished cycle onto a changed playlist; shown photos stay shown."""
         old_ids, order, pos = self._cycle_ids, self._random_order, self._random_pos
-        position: dict[str, int] = {}
-        for index, key in enumerate(ids):
-            position.setdefault(key, index)
-        shown: dict[int, None] = {}
-        for old in order[:pos]:
-            new = position.get(old_ids[old]) if old < len(old_ids) else None
-            if new is not None:
-                shown.setdefault(new)
+        shown = [old_ids[old] for old in order[:pos] if old < len(old_ids)]
         held_from = max(pos, len(order) - self._cycle_held)
-        held_ids = {old_ids[old] for old in order[held_from:] if old < len(old_ids)}
-        rest = [index for index in range(len(ids)) if index not in shown and ids[index] not in held_ids]
-        held = [index for index in range(len(ids)) if index not in shown and ids[index] in held_ids]
+        held = {old_ids[old] for old in order[held_from:] if old < len(old_ids)}
+        self._random_order, self._random_pos, self._cycle_held = self._continued_order(ids, shown, held)
+        self._cycle_ids = ids
+
+    def _continued_order(
+        self, keys: Sequence[str], shown_keys: Iterable[str], held_keys: set[str],
+    ) -> tuple[list[int], int, int]:
+        """Order the playlist to carry on a cycle: its order, position and held count.
+
+        Photos already shown stay shown, in the order they were shown, and the
+        ones held back for the end stay at the end; the rest are shuffled.
+        """
+        position: dict[str, int] = {}
+        for index, key in enumerate(keys):
+            position.setdefault(key, index)
+        shown = dict.fromkeys(position[key] for key in shown_keys if key in position)
+        rest = [index for index, key in enumerate(keys) if index not in shown and key not in held_keys]
+        held = [index for index, key in enumerate(keys) if index not in shown and key in held_keys]
         self._rng.shuffle(rest)
         self._rng.shuffle(held)
-        self._random_order = [*shown, *rest, *held]
-        self._random_pos = len(shown)
-        self._cycle_ids = ids
-        self._cycle_held = len(held)
+        return [*shown, *rest, *held], len(shown), len(held)
 
     def _start_random_cycle(self, ids: tuple[str, ...]) -> None:
         """Shuffle a new cycle with the previous cycle's last half at the end.
