@@ -17,6 +17,7 @@ from .const import (
     DEFAULT_ORIENTATION_MISMATCH_MODE,
     DEFAULT_ORDER_MODE,
     DEFAULT_SHUFFLE_AGE_BIAS,
+    DEFAULT_RESUME_SHUFFLE,
     DEFAULT_ASPECT_RATIO,
     DEFAULT_PAIR_DIVIDER_PX,
     DEFAULT_PAIR_DIVIDER_COLOR,
@@ -36,9 +37,10 @@ Listener = Callable[[], None]
 
 _LOGGER = logging.getLogger(__name__)
 
-# Home Assistant also writes a pending position at shutdown, so frequent slide
-# changes don't each cost a disk write.
-_POSITION_SAVE_DELAY = 300
+# The longest a slide change waits to be written, and so the progress a crash can
+# lose. A large album's cycle is hundreds of kilobytes, so changes share a write;
+# Home Assistant also writes a pending position at shutdown.
+_POSITION_SAVE_DELAY = 900
 
 
 def _storage_key(entry_id: str, name: str) -> str:
@@ -59,6 +61,20 @@ def _valid_position(data) -> dict | None:
     ):
         return None
     return {"photo_ids": photo_ids, "shown_at": float(shown_at)}
+
+
+def _valid_cycle(data) -> dict | None:
+    """Return the saved progress through a random-order cycle, or None."""
+    cycle = data.get("cycle") if isinstance(data, dict) else None
+    if not isinstance(cycle, dict):
+        return None
+    shown, held = cycle.get("shown"), cycle.get("held", [])
+    if not all(
+        isinstance(tokens, list) and all(isinstance(token, str) and token for token in tokens)
+        for tokens in (shown, held)
+    ):
+        return None
+    return {"shown": shown, "held": held}
 
 
 async def async_remove_saved_data(hass, entry_id: str) -> None:
@@ -99,6 +115,9 @@ class SlideshowStore:
     # Hold the slideshow while no dashboard card or live stream is showing it.
     pause_when_unwatched: bool = False
 
+    # Carry on the random-order cycle after a restart instead of shuffling anew.
+    resume_shuffle: bool = DEFAULT_RESUME_SHUFFLE
+
     # Draw face boxes, a centre crosshair and a crop summary on each slide.
     face_debug: bool = False
 
@@ -108,6 +127,9 @@ class SlideshowStore:
 
     # The slide that was up before a restart and when it went up.
     resume_point: dict | None = field(default=None, init=False)
+    # The photos already shown, and those held back for the end, in the
+    # random-order cycle that was running.
+    resume_cycle: dict | None = field(default=None, init=False)
     # Set once Home Assistant has restored these settings at startup.
     settings_restored: asyncio.Event | None = field(default=None, init=False, repr=False)
 
@@ -117,7 +139,8 @@ class SlideshowStore:
     _hidden_storage: Store | None = field(default=None, init=False, repr=False)
     _hidden_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _position_storage: Store | None = field(default=None, init=False, repr=False)
-    _position_data: dict | None = field(default=None, init=False, repr=False)
+    # Builds the newest position to write; None once it has been written.
+    _position_data: Callable[[], dict] | None = field(default=None, init=False, repr=False)
     _listeners: list[Listener] = field(default_factory=list)
 
     async def async_load_position(self, hass, entry_id: str) -> None:
@@ -128,21 +151,40 @@ class SlideshowStore:
             _LOGGER.debug("Album Slideshow: could not read the saved slide: %s", err)
             data = None
         self.resume_point = _valid_position(data)
+        self.resume_cycle = _valid_cycle(data)
 
-    def save_position(self, photo_ids: list[str | None], shown_at: float) -> None:
-        """Remember the slide on screen; photos without an ID can't be resumed."""
+    def save_position(
+        self, photo_ids: list[str | None], shown_at: float, cycle: Callable[[], dict] | None = None,
+    ) -> None:
+        """Remember the slide on screen, and the random-order cycle's progress.
+
+        Photos without an ID can't be resumed. ``cycle`` is called when the
+        position is written.
+        """
         if self._position_storage is None:
             return
         ids = [photo_id for photo_id in photo_ids if photo_id] if photo_ids and photo_ids[0] else []
-        data = {"photo_ids": ids, "shown_at": shown_at} if ids else {}
-        self._position_data = data
-        self._position_storage.async_delay_save(lambda: data, _POSITION_SAVE_DELAY)
+
+        def position() -> dict:
+            data = {"photo_ids": ids, "shown_at": shown_at} if ids else {}
+            return data if cycle is None else {**data, "cycle": cycle()}
+
+        waiting = self._position_data is not None
+        self._position_data = position
+        # Scheduling again would push the waiting write back, and slides that
+        # change faster than the delay would never be written.
+        if not waiting:
+            self._position_storage.async_delay_save(self._take_position, _POSITION_SAVE_DELAY)
+
+    def _take_position(self) -> dict:
+        """Return the newest position; the next slide change schedules another write."""
+        position, self._position_data = self._position_data, None
+        return position() if position is not None else {}
 
     async def async_flush_position(self) -> None:
         """Write a pending position now, before the album reloads."""
-        data, self._position_data = self._position_data, None
-        if self._position_storage is not None and data is not None:
-            await self._position_storage.async_save(data)
+        if self._position_storage is not None and self._position_data is not None:
+            await self._position_storage.async_save(self._take_position())
 
     async def async_load_hidden_photos(self, hass, entry_id: str) -> None:
         self._hidden_storage = Store(hass, 1, _storage_key(entry_id, "hidden"))

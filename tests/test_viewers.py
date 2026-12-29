@@ -271,6 +271,23 @@ def test_switch_defaults_off_toggles_the_store_and_restores(switch_module):
     assert restored_store.paused is False
 
 
+def test_every_switch_keeps_its_unique_id_and_drives_its_setting(switch_module):
+    expected = {
+        "PauseSwitch": ("album_paused", "paused", False),
+        "PauseWhenUnwatchedSwitch": ("album_pause_when_unwatched", "pause_when_unwatched", False),
+        "ResumeShuffleSwitch": ("album_resume_shuffle", "resume_shuffle", True),
+        "CropDebugSwitch": ("album_crop_debug", "face_debug", False),
+    }
+    for name, (unique_id, setting, default) in expected.items():
+        store = SlideshowStore()
+        control = getattr(switch_module, name)(SimpleNamespace(entry_id="album", title="A"), store)
+        assert control._attr_unique_id == unique_id
+        assert control.is_on is default
+        control.async_get_last_state = AsyncMock(return_value=SimpleNamespace(state="off" if default else "on"))
+        asyncio.run(control.async_added_to_hass())
+        assert getattr(store, setting) is not default
+
+
 # ── websocket command ───────────────────────────────────────────────────────
 
 
