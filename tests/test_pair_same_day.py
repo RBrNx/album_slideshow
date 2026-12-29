@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections import Counter
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
@@ -398,6 +399,107 @@ def test_random_order_prefers_a_same_day_photo_not_yet_shown_this_cycle():
 
 
 def test_random_order_reuses_the_same_day_photo_shown_longest_ago():
-    items = _album(30, TODAY, {1: None, 10: _ms(2019, 7, 14), 20: _ms(2018, 7, 14)})
+    # Every other photo is landscape, so no unshown photo can be a partner.
+    items = _album(30, TODAY, {10: _ms(2019, 7, 14), 20: _ms(2018, 7, 14)})
     assert _partner(_random_cam(items, [20, 10]), items) == "item-20"
     assert _partner(_random_cam(items, [10, 20]), items) == "item-10"
+
+
+def test_random_order_prefers_any_unshown_photo_to_repeating_a_same_day_one():
+    items = _album(30, TODAY, {10: _ms(2019, 7, 14), 25: _ms(2016, 2, 3)})
+    for seed in range(10):
+        cam = _random_cam(items, [10])
+        cam._rng = random.Random(seed)
+        assert _partner(cam, items) == "item-25"
+
+
+def test_random_order_draws_an_unshown_partner_at_random_not_the_next_photo():
+    # Without a same-day match, the photos beside this one (mostly the same
+    # day) are no likelier than any other.
+    items = _album(40, TODAY, {i: _ms(2016, 2, i % 28 + 1) for i in range(1, 40, 2)})
+    picks = set()
+    for seed in range(20):
+        cam = _random_cam(items, [])
+        cam._rng = random.Random(seed)
+        picks.add(_partner(cam, items))
+    assert len(picks) > 3
+
+
+def test_random_order_replays_the_same_unshown_partner_from_a_navigation_cursor():
+    items = _album(40, TODAY, {i: _ms(2016, 2, i % 28 + 1) for i in range(1, 40, 2)})
+    cam = _random_cam(items, [])
+    cam.entry = cam.coordinator = cam._download_cache = None
+    cursor = cam._capture_cursor()
+
+    def replay():
+        renderer = cam._make_renderer(cursor)
+        renderer._fetch_bytes = cam._fetch_bytes
+        return _partner(renderer, items)
+
+    first = replay()
+    assert first is not None
+    assert [replay() for _ in range(5)] == [first] * 5
+
+
+def test_random_order_repeats_the_longest_ago_photo_of_the_week_not_the_nearest_day():
+    items = _album(30, TODAY, {10: _ms(2019, 7, 14), 20: _ms(2018, 7, 17)})
+    assert _partner(_random_cam(items, [20, 10]), items) == "item-20"
+    assert _partner(_random_cam(items, [10, 20]), items) == "item-10"
+
+
+def test_random_order_draws_an_unshown_partner_outside_the_minimum_gap():
+    # With 40 photos, a 25% gap rules out the 10 on either side.
+    items = _album(40, TODAY, {1: None, 5: None, 20: None, 38: None})
+    for seed in range(10):
+        cam = _random_cam(items, [])
+        cam.store.pair_min_gap_percent = 25
+        cam._rng = random.Random(seed)
+        assert _partner(cam, items) == "item-20"
+
+
+def test_album_order_takes_an_unshown_partner_nearby_before_repeating():
+    items = _album(30, TODAY, {1: None, 2: None, 10: _ms(2019, 7, 14), 25: None})
+    for seed in range(10):
+        cam = _cam(seed=seed)
+        cam._paired_urls = ("item-1", "item-10")
+        assert _partner(cam, items) == "item-2"
+
+
+def _repeats(cam, items, slides):
+    """How many times a photo came back over ``slides`` slides, pairs included."""
+    shown = Counter()
+    for _ in range(slides):
+        cam._do_advance(len(items), items)
+        shown[items[cam._index].url] += 1
+        if items[cam._index].height > items[cam._index].width:
+            partner = _partner(cam, items)
+            if partner is not None:
+                shown[partner] += 1
+    return sum(count - 1 for count in shown.values())
+
+
+_TRIP_DAYS = 10
+
+
+def _trip_album(seed):
+    """A photo a day for most of 2023, about 70% portrait, after a short trip in
+    July 2019: the only photos with a match in another year."""
+    rng = random.Random(seed)
+    day = 24 * 60 * 60 * 1000
+    taken = [_ms(2019, 7, 10) + i * day for i in range(_TRIP_DAYS)]
+    taken += [_ms(2023, 1, 1) + i * day for i in range(300)]
+    return [_photo(i, when, portrait=rng.random() < 0.7) for i, when in enumerate(taken)]
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_random_order_pairs_do_not_repeat_within_one_cycle(seed):
+    cam = _cam(order=ORDER_RANDOM, seed=seed)
+    cam._random_order = []
+    cam._random_pos = 0
+    assert _repeats(cam, _trip_album(seed), 150) == 0
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_album_order_repeats_only_the_photos_that_match_another_year(seed):
+    # The trip plays first, so each of its photos can come back once as a partner.
+    assert _repeats(_cam(seed=seed), _trip_album(seed), 200) <= _TRIP_DAYS
